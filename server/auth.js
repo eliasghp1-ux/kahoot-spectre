@@ -336,6 +336,14 @@ export class AuthStore {
 
     const salt = randomBytes(SALT_BYTES);
     const hash = await derive(secret, salt, SCRYPT_PARAMS);
+    // Re-check after the async scrypt: a concurrent register can claim the same handle (or the
+    // last account slot) while this one is hashing, so the pre-hash check alone is a race.
+    if (this.#users.length >= MAX_USERS) {
+      throw new AuthError(403, `account limit reached (${MAX_USERS})`, "USER_LIMIT");
+    }
+    if (this.#users.some((user) => user.username === handle)) {
+      throw new AuthError(409, "username already taken", "USERNAME_TAKEN");
+    }
     const user = {
       id: randomBytes(12).toString("hex"),
       username: handle,

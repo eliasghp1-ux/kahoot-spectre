@@ -137,7 +137,6 @@ export function createAuthRouter({ auth, disabled = false, signups = "closed", l
     wrap(async (req, res) => {
       if (disabled) throw new AuthError(409, "auth is disabled on this instance", "AUTH_DISABLED");
       const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
-      const firstAccount = !auth.hasUsers();
       let reservation = null;
       if (!signupsAllowed()) {
         if (!licenseRequired()) throw new AuthError(403, "sign-ups are closed on this console", "SIGNUPS_CLOSED");
@@ -168,7 +167,7 @@ export function createAuthRouter({ auth, disabled = false, signups = "closed", l
         throw error;
       }
       setSessionCookie(req, res, created.session);
-      res.status(201).json({ ok: true, data: { user: created.user, owner: firstAccount } });
+      res.status(201).json({ ok: true, data: { user: created.user, owner: created.user.role === "owner" } });
     }),
   );
 
