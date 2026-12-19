@@ -257,6 +257,7 @@ kahoot-spectre/
     auth.js                 AuthStore: scrypt accounts, sessions, lockout, license snapshot, data/users.json
     auth-routes.js          /api/auth/* routes: status, register (key-gated), login, logout, me, prefs, password
     licenses.js             LicenseStore: mint/redeem/revoke SPECTRE keys, sha256 records, entitlement check
+    state-sync.js           optional GitHub Contents API mirror of users.json + licenses.json (free plan, no disk)
     security.js             CSP + headers, same-origin guard, JSON-body guard, rate limiter
     engine.js               orchestration: target, main, pool, flood, recon, report
     demo.js                 simulated game loop for --demo
@@ -410,6 +411,8 @@ Access and proxy variables:
 | `SPECTRE_SIGNUPS` | unset | Legacy alias: `open` selects `open` access when `SPECTRE_ACCESS` is not set. |
 | `SPECTRE_AUTH` | unset | `off` disables the gate (`--no-auth` flag does the same). |
 | `SPECTRE_DATA` | `<root>/data` | Directory for `users.json`, `licenses.json`, and session reports. |
+| `SPECTRE_STATE_REPO` | unset | Optional: `owner/name` of a **private** GitHub repo that mirrors `users.json` + `licenses.json` via the Contents API. Use on hosts with an ephemeral filesystem (Render free plan, container without a volume): boot restores missing files, every save pushes. Leave unset when a persistent disk is attached. |
+| `SPECTRE_STATE_TOKEN` | unset | Optional: GitHub token with Contents read/write on `SPECTRE_STATE_REPO`. Required together with `SPECTRE_STATE_REPO`; keep it in the host's env settings, never in the repo. |
 
 ```bash
 node server/index.js --port 4300 --host 127.0.0.1

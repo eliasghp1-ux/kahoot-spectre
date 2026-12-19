@@ -59,6 +59,7 @@ kahoot-spectre/
     auth.js                     (v1.1.0 — AuthStore: scrypt accounts, sessions, lockout, license snapshot, data/users.json)
     auth-routes.js              (v1.1.0 — /api/auth/* router, LOCAL_USER for --no-auth, licenseKey on register)
     licenses.js                 (v1.1.0 — LicenseStore: mint/reserve/redeem/revoke keys, sha256 records, entitlement)
+    state-sync.js               (v1.1.0 — optional GitHub Contents API mirror of users.json + licenses.json for ephemeral hosts)
     security.js                 (v1.1.0 — CSP headers, same-origin guard, JSON-body guard, rate limiter)
     engine.js                   (owner: lead — writeReport sanitizes the PIN segment)
     demo.js                     (owner: lead)

@@ -194,17 +194,20 @@ export class AuthStore {
   #saveChain = Promise.resolve();
   /** @type {(level:string, message:string)=>void} */
   #log;
+  /** @type {((filename:string)=>void) | null} */
+  #onPersist;
 
   /**
-   * @param {{dir: string, filename?: string, log?: (level:string, message:string)=>void}} options
+   * @param {{dir: string, filename?: string, log?: (level:string, message:string)=>void, onPersist?: (filename:string)=>void}} options
    */
-  constructor({ dir, filename = "users.json", log } = {}) {
+  constructor({ dir, filename = "users.json", log, onPersist } = {}) {
     if (typeof dir !== "string" || dir.length === 0) {
       throw new TypeError("AuthStore requires a data directory");
     }
     this.#dir = path.resolve(dir);
     this.#file = path.join(this.#dir, filename);
     this.#log = typeof log === "function" ? log : () => {};
+    this.#onPersist = typeof onPersist === "function" ? onPersist : null;
   }
 
   /** Absolute path of the account file (safe to log; contains hashes, never plaintext). */
@@ -555,6 +558,13 @@ export class AuthStore {
         const tmp = path.join(this.#dir, `.users-${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
         await fs.writeFile(tmp, payload, { encoding: "utf8", mode: 0o600 });
         await fs.rename(tmp, this.#file);
+        if (this.#onPersist) {
+          try {
+            this.#onPersist("users.json");
+          } catch {
+            /* mirroring is best-effort; the local write already succeeded */
+          }
+        }
       });
     return this.#saveChain;
   }

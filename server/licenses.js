@@ -99,15 +99,18 @@ export class LicenseStore {
   #records = [];
   #loaded = false;
   #pending = new Set();
+  /** @type {((filename:string)=>void) | null} */
+  #onPersist;
 
   /**
-   * @param {{dir: string, filename?: string, log?: (level: string, message: string) => void}} options
+   * @param {{dir: string, filename?: string, log?: (level: string, message: string) => void, onPersist?: (filename:string)=>void}} options
    */
-  constructor({ dir, filename = "licenses.json", log } = {}) {
+  constructor({ dir, filename = "licenses.json", log, onPersist } = {}) {
     if (!dir) throw new TypeError("LicenseStore requires a dir");
     this.#dir = dir;
     this.#file = path.join(dir, filename);
     this.#log = typeof log === "function" ? log : () => {};
+    this.#onPersist = typeof onPersist === "function" ? onPersist : null;
   }
 
   /** Read licenses.json if present. A corrupt file is logged and ignored, never fatal. */
@@ -132,6 +135,13 @@ export class LicenseStore {
     const temporary = `${this.#file}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify({ version: 1, licenses: this.#records }, null, 2), { encoding: "utf8", mode: 0o600 });
     renameSync(temporary, this.#file);
+    if (this.#onPersist) {
+      try {
+        this.#onPersist("licenses.json");
+      } catch {
+        /* mirroring is best-effort; the local write already succeeded */
+      }
+    }
   }
 
   /** True when at least one key has ever been issued (the buyer-facing gate turns on). */

@@ -17,6 +17,8 @@ import { renderAppJs, renderDashboardIndex } from "./assets.js";
 import { AuthStore, SESSION_COOKIE, parseCookies } from "./auth.js";
 import { createAuthRouter } from "./auth-routes.js";
 import { LICENSE_PLANS, LicenseStore } from "./licenses.js";
+import { createStateSync } from "./state-sync.js";
+import { createStateSync } from "./state-sync.js";
 import {
   createRateLimiter,
   isAllowedOrigin,
@@ -63,11 +65,22 @@ if (demoMode) store.set("app.demo", true);
 
 const engine = new SpectreEngine({ store, config, replayDir: resolveReplayDir(ROOT) });
 
+/* ------------------------------------------------------------ state mirror */
+
+// Optional GitHub-backed mirror of users.json + licenses.json so a hosted instance on
+// an ephemeral filesystem keeps its accounts and keys across restarts and redeploys.
+const stateSync = createStateSync({
+  dir: DATA,
+  log: (level, message) => store.log(level, message),
+});
+if (stateSync.enabled) await stateSync.pull();
+
 /* ---------------------------------------------------------------- accounts */
 
 const auth = new AuthStore({
   dir: DATA,
   log: (level, message) => store.log(level, message),
+  onPersist: stateSync.onPersist,
 });
 await auth.load();
 if (authDisabled) store.log("warn", "auth disabled by flag — every local request is trusted");
@@ -75,6 +88,7 @@ if (authDisabled) store.log("warn", "auth disabled by flag — every local reque
 const licenses = new LicenseStore({
   dir: DATA,
   log: (level, message) => store.log(level, message),
+  onPersist: stateSync.onPersist,
 });
 if (access === "license") await licenses.load();
 
@@ -314,6 +328,7 @@ const banner = () => {
     `  \x1b[38;5;255m▸\x1b[0m mode      ${mode}`,
     `  \x1b[38;5;255m▸\x1b[0m auth      ${authDisabled ? "OFF" : "ON"}`,
     `  \x1b[38;5;255m▸\x1b[0m access    ${accessLabel}${accessLabel === "license" ? ` (${Object.keys(LICENSE_PLANS).join("/")})` : ""}`,
+    `  \x1b[38;5;255m▸\x1b[0m state     ${stateSync.enabled ? `github ${stateSync.repo}` : "local"}`,
     `  \x1b[38;5;255m▸\x1b[0m version   ${VERSION}`,
     "",
   ];
@@ -371,7 +386,17 @@ const shutdown = () => {
     }
   }
   wss.close();
-  server.close(() => process.exit(0));
+  // Give a queued state-mirror upload a short window to finish before the process exits.
+  const finish = () => server.close(() => process.exit(0));
+  if (stateSync.enabled) {
+    const cap = setTimeout(finish, 1500);
+    stateSync.flush().finally(() => {
+      clearTimeout(cap);
+      finish();
+    });
+  } else {
+    finish();
+  }
   setTimeout(() => process.exit(0), 800).unref();
 };
 

@@ -10,10 +10,13 @@ cannot keep one process alive across a 10–20 minute quiz, and have no persiste
 is a long-lived server (live CometD socket to Kahoot + a pool of WebSocket bots + dashboard
 sockets + accounts on disk) — Vercel would need the core rewritten, so it is not a deploy target.
 
-**What it costs at Render:** the instance is $7/month (0.5 CPU / 512 MB) plus $0.25/month for a
-1 GB persistent disk — about $7.25/month, card required. The free instance is **not usable**:
-it sleeps after 15 minutes and has no disk, so the owner account and the license ledger in
-`data/users.json` / `data/licenses.json` would be wiped on every restart.
+**What it costs at Render:** the paid instance is $7/month (0.5 CPU / 512 MB) plus $0.25/month
+for a 1 GB persistent disk — about $7.25/month, card required on the account. The **Free instance**
+(no card) also works: it has no disk, so set `SPECTRE_STATE_REPO` + `SPECTRE_STATE_TOKEN` and
+`server/state-sync.js` mirrors `users.json` + `licenses.json` to a private GitHub repo at boot and
+on every save. Trade-off: a Free instance sleeps after 15 minutes idle and the first visit takes
+~30–60 s to wake. Paid + disk stays always-on and is the recommended end state once a card is on
+the Render account.
 
 Prepared for you:
 - `render.yaml` in the project root — the Blueprint (web service, Node, 1 GB disk at `/var/data`,
@@ -107,6 +110,10 @@ Key notes:
 - **One key, one account.** A redeemed key cannot be reused; mint a fresh one for renewals.
 - **Back up the disk.** `users.json` and `licenses.json` both live in `/var/data`. Losing
   `licenses.json` invalidates every unused key.
+- **On the Free instance (no disk)** the same two files are mirrored to the private GitHub repo
+  named by `SPECTRE_STATE_REPO` (token in `SPECTRE_STATE_TOKEN`, Contents read/write): boot
+  restores any missing file, every save pushes back. Back up by cloning that private repo; do
+  not make it public (it holds password hashes and license hashes).
 - **There is no card processor here.** Payment happens outside SPECTRE (your own checkout /
   transfers); the vault is the entitlement ledger.
 
@@ -120,11 +127,14 @@ Key notes:
   `stealth.css`, the HTML is `no-store` and pins both by content hash, so visitors pick them up
   on the next load — no manual cache purge needed.
 - **Stop billing:** delete the service in Render.
-- **Do not switch the service to the Free instance** — disks are paid-only and without the disk
-  the owner account and keys are lost on every restart (which reopens first-run sign-up).
+- **Do not switch the service to the Free instance without the state mirror** — disks are
+  paid-only, and without the disk or `SPECTRE_STATE_REPO`/`SPECTRE_STATE_TOKEN` the owner account
+  and keys are lost on every restart (which reopens first-run sign-up).
 - **Environment variables** (Render → service → Environment) — already set by `render.yaml`:
   `NODE_VERSION=22`, `NODE_ENV=production`, `SPECTRE_HOST=0.0.0.0`, `SPECTRE_DATA=/var/data`,
-  `SPECTRE_ACCESS=license`, `SPECTRE_TRUST_PROXY=1`. Optional overrides:
+  `SPECTRE_ACCESS=license`, `SPECTRE_TRUST_PROXY=1`. Free instance instead sets
+  `SPECTRE_STATE_REPO=<owner>/<private-repo>` and `SPECTRE_STATE_TOKEN=<github token>` and omits
+  `SPECTRE_DATA`. Optional overrides:
   - `SPECTRE_ACCESS=open` — anyone can register (20-account cap); `closed` — nobody can register
     after the owner. `license` is the paid default.
   - `SPECTRE_TRUST_PROXY=1` — keep this on Render (one proxy hop). If you disable Render's proxy

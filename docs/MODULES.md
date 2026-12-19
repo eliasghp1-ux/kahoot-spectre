@@ -584,11 +584,29 @@ not bake `SPECTRE_TRUST_PROXY`: set it to `1` only when exactly one TLS-terminat
 tunnel fronts the container, otherwise clients can spoof `X-Forwarded-For` to dodge per-IP
 limits. Render sets `RENDER=true`, which turns the trust-proxy hop on automatically.
 
+**State mirror (free plan / ephemeral disk).** `server/state-sync.js` mirrors `users.json` and
+`licenses.json` to a private GitHub repo's Contents API when `SPECTRE_STATE_REPO=owner/name` and
+`SPECTRE_STATE_TOKEN=<token with Contents read/write>` are set. Boot fills missing local files
+from the repo (a local copy always wins; corrupt remote JSON is refused); every `AuthStore` /
+`LicenseStore` save queues an upload (`GET sha → PUT`, one 409 retry, identical content skipped).
+Without both variables the mirror is a no-op. `tests/state-sync.test.js` covers gating, restore,
+sha-aware push, 409 retry, and the store hooks.
+
 **Access + auth env.** `SPECTRE_ACCESS=license|open|closed` (default `license`),
 `SPECTRE_SIGNUPS=open` (legacy alias), `SPECTRE_AUTH=off` (`--no-auth`), `SPECTRE_DATA`,
 `SPECTRE_HOST`, `SPECTRE_PORT` (`PORT` honoured). `data/` holds `users.json` and
 `licenses.json`; sessions are in-memory and reset on restart. Rate limits: global 1500/min,
 auth routes 60/15 min per IP (plus lockout 5 failures → 15 min), console API 600/min.
+
+**State mirror (`server/state-sync.js`).** Hosts with an ephemeral filesystem (Render free plan,
+containers without a volume) lose `users.json` and `licenses.json` on every restart. Set
+`SPECTRE_STATE_REPO=owner/name` (a PRIVATE GitHub repo) plus `SPECTRE_STATE_TOKEN` (Contents
+read/write) and the server: pulls any missing local file at boot before the stores load (a
+valid-JSON check guards the restore, local files always win), and pushes each file after every
+`AuthStore`/`LicenseStore` save through `onPersist` callbacks. Pushes are serialized per file,
+skip unchanged content, send the current blob sha, and retry once on a 409 sha conflict. Without
+both variables the module is a disabled no-op (local disk only). The boot banner shows
+`state github <repo>` when active.
 
 **Rate limits for recon.** Defaults are `concurrency: 8`, `delayMs: 60` between request
 starts. Keep concurrency at or below 8 and the delay at or above 50 ms; a `429` means back
