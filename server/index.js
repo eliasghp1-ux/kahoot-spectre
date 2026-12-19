@@ -18,7 +18,6 @@ import { AuthStore, SESSION_COOKIE, parseCookies } from "./auth.js";
 import { createAuthRouter } from "./auth-routes.js";
 import { LICENSE_PLANS, LicenseStore } from "./licenses.js";
 import { createStateSync } from "./state-sync.js";
-import { createStateSync } from "./state-sync.js";
 import {
   createRateLimiter,
   isAllowedOrigin,
