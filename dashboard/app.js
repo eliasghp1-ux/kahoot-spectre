@@ -369,6 +369,7 @@ let reconnectIndex = 0;
 let reconnectTimer = 0;
 let intentionalClose = false;
 let hadLink = false;
+let socketDenied = "";
 
 function renderConnection() {
   const demo = Boolean(store.snapshot?.app?.demo);
@@ -382,6 +383,7 @@ function renderConnection() {
 function connect() {
   if (typeof WebSocket === "undefined") return;
   intentionalClose = false;
+  socketDenied = "";
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   let link = null;
   try {
@@ -409,6 +411,18 @@ function connect() {
     if (frame.type === "state") handleSnapshot(frame.data);
     else if (frame.type === "log") handleLog(frame.data);
     else if (frame.type === "recon") handleRecon(frame.data);
+    else if (frame.type === "denied") {
+      // Server refused the feed. Some hosted edges swallow the close frame that follows, so
+      // the refusal arrives as data: stop reconnecting and route the operator to the gate.
+      socketDenied = String(frame.reason || "denied");
+      intentionalClose = true;
+      try { link.close(); } catch { /* already closed */ }
+      socket = null;
+      socketLive = false;
+      renderConnection();
+      if (socketDenied === "license inactive") toast("err", "license inactive — renew to reopen the live feed");
+      else if (socketDenied === "authentication required") handleUnauthenticated();
+    }
   });
 
   link.addEventListener("close", (event) => {

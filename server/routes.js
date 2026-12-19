@@ -62,7 +62,7 @@ const QUIZ_ID_PATTERNS = Object.freeze([
 ]);
 
 /** Fallback version when the snapshot carries none. */
-const DEFAULT_VERSION = "1.1.0";
+const DEFAULT_VERSION = "1.1.1";
 
 /**
  * Numeric setting ranges, mirroring `server/config.js` so the API never accepts a

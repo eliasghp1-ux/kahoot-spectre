@@ -30,7 +30,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DASHBOARD = path.join(ROOT, "dashboard");
 const DATA = resolveDataDir(ROOT);
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 
 const argv = process.argv.slice(2);
 const demoMode = argv.includes("--demo");
@@ -206,16 +206,42 @@ const socketEntitled = (client) => {
   return Boolean(fresh && LicenseStore.entitlement(fresh).active);
 };
 
+/**
+ * Refuse a socket that failed a gate. A close frame sent as the very first thing on a fresh
+ * upgrade is dropped by some hosted proxies (Render/Cloudflare edge), leaving the socket open
+ * and silent until an idle timeout. The reason therefore ships as a data frame first, the close
+ * handshake follows, and a grace timer tears the TCP socket down if the peer never answers.
+ * @param {import("ws").WebSocket} socket
+ * @param {string} reason
+ * @param {number} [code]
+ */
+const rejectSocket = (socket, reason, code = 1008) => {
+  try {
+    socket.send(JSON.stringify({ type: "denied", reason }));
+  } catch {
+    /* socket never reached OPEN */
+  }
+  try {
+    socket.close(code, reason);
+  } catch {
+    /* already closing */
+  }
+  const grace = setTimeout(() => {
+    try {
+      if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
+    } catch {
+      /* socket gone */
+    }
+  }, 400);
+  if (typeof grace.unref === "function") grace.unref();
+};
+
 const broadcast = (payload) => {
   const frame = JSON.stringify(payload);
   for (const client of wss.clients) {
     if (client.readyState !== WebSocket.OPEN) continue;
     if (!socketEntitled(client)) {
-      try {
-        client.close(1008, "license inactive");
-      } catch {
-        /* already closing */
-      }
+      rejectSocket(client, "license inactive");
       continue;
     }
     try {
@@ -250,11 +276,11 @@ wss.on("connection", (socket, request) => {
       /* malformed Origin header */
     }
     if (!wellFormed) {
-      socket.close(1008, "invalid origin");
+      rejectSocket(socket, "invalid origin");
       return;
     }
     if (!isAllowedOrigin(origin, request.headers.host)) {
-      socket.close(1008, "cross-origin socket rejected");
+      rejectSocket(socket, "cross-origin socket rejected");
       return;
     }
   }
@@ -263,12 +289,12 @@ wss.on("connection", (socket, request) => {
     const token = parseCookies(request.headers.cookie)[SESSION_COOKIE];
     const user = auth.authenticate(token);
     if (!user) {
-      socket.close(1008, "authentication required");
+      rejectSocket(socket, "authentication required");
       return;
     }
     // Paid gate: a revoked/expired operator keeps auth routes but no live state feed.
     if (access === "license" && user.role !== "owner" && !LicenseStore.entitlement(user).active) {
-      socket.close(1008, "license inactive");
+      rejectSocket(socket, "license inactive");
       return;
     }
     socket.user = user;
