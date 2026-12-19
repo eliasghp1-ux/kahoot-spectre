@@ -1,0 +1,37 @@
+# render.yaml — Render Blueprint for SPECTRE: always-on Node web service + 1 GB persistent disk.
+#
+# Deploy: push this project to a GitHub repo, then Render Dashboard > New > Blueprint > pick the
+# repo > Apply. Full click-by-click steps: deploy/RENDER.md.
+#
+# The disk is not optional. Accounts live in SPECTRE_DATA/users.json; without it a restart or
+# redeploy wipes the owner account and re-opens first-run sign-up on a public URL.
+services:
+  - type: web
+    name: spectre
+    runtime: node
+    plan: 0.5c-512mb
+    region: frankfurt
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: SPECTRE_HOST
+        value: 0.0.0.0
+      - key: SPECTRE_DATA
+        value: /var/data
+      # Paid instance: after the owner account exists, only a valid unused key from the
+      # owner's vault (console → system → access keys) can create a new account.
+      - key: SPECTRE_ACCESS
+        value: license
+      # Terminate TLS at Render's proxy: trust one hop for req.ip rate limits + secure cookies.
+      - key: SPECTRE_TRUST_PROXY
+        value: "1"
+    disk:
+      name: spectre-data
+      mountPath: /var/data
+      sizeGB: 1

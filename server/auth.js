@@ -1,0 +1,561 @@
+// server/auth.js — local accounts for SPECTRE: scrypt password hashes, opaque sessions,
+// atomic JSON persistence, per-account lockout. No third-party auth dependency.
+//
+// Storage: data/users.json (mode 0600, gitignored). Passwords are never stored or logged.
+// Sessions live in memory only, so a restart signs everyone out by design.
+
+import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+
+const scrypt = promisify(scryptCallback);
+
+/** Cookie that carries the opaque session token. */
+export const SESSION_COOKIE = "spectre_session";
+
+/** Lowercase handle: 3–24 chars, starts alphanumeric, then letters/digits/._- */
+export const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{2,23}$/;
+
+/** Minimum and maximum accepted password length (characters). */
+export const PASSWORD_MIN_LENGTH = 10;
+export const PASSWORD_MAX_LENGTH = 200;
+
+/** Hard ceiling on local accounts; a personal console does not need a user directory. */
+export const MAX_USERS = 20;
+
+/** scrypt cost: N=2^15, r=8, p=1 (32 MiB working set, ~60–120 ms per hash). */
+const SCRYPT_PARAMS = Object.freeze({ N: 32768, r: 8, p: 1, maxmem: 96 * 1024 * 1024 });
+const KEY_LENGTH = 64;
+const SALT_BYTES = 16;
+const SESSION_BYTES = 32;
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_IDLE_MS = 24 * 60 * 60 * 1000;
+const LOCKOUT_THRESHOLD = 5;
+const LOCKOUT_MS = 15 * 60 * 1000;
+const MAX_TOKEN_LENGTH = 128;
+
+/** A dummy salt keeps failed lookups spending the same scrypt time as real ones. */
+const DUMMY_SALT = randomBytes(SALT_BYTES);
+
+/** Auth failures carry the HTTP status the route should answer with. */
+export class AuthError extends Error {
+  /**
+   * @param {number} status HTTP status (400/401/403/409/429).
+   * @param {string} message Caller-facing message.
+   * @param {string} [code] Stable machine code.
+   */
+  constructor(status, message, code = "AUTH_ERROR") {
+    super(message);
+    this.name = "AuthError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * Normalize a username: trim, lowercase. Validation is separate.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function normalizeUsername(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+/**
+ * Validate a username, returning its normalized form.
+ * @param {unknown} value
+ * @returns {string}
+ * @throws {AuthError} 400 on an invalid handle
+ */
+export function validateUsername(value) {
+  const username = normalizeUsername(value);
+  if (!USERNAME_PATTERN.test(username)) {
+    throw new AuthError(
+      400,
+      "username must be 3–24 chars: letters, digits, dot, dash or underscore",
+      "INVALID_USERNAME",
+    );
+  }
+  return username;
+}
+
+/**
+ * Validate a password. Length only: composition rules push people toward weak patterns.
+ * @param {unknown} value
+ * @returns {string}
+ * @throws {AuthError} 400 when too short, too long, or equal to the username
+ */
+export function validatePassword(value, username = "") {
+  if (typeof value !== "string") {
+    throw new AuthError(400, "password must be a string", "INVALID_PASSWORD");
+  }
+  if (value.length < PASSWORD_MIN_LENGTH) {
+    throw new AuthError(400, `password must be at least ${PASSWORD_MIN_LENGTH} characters`, "INVALID_PASSWORD");
+  }
+  if (value.length > PASSWORD_MAX_LENGTH) {
+    throw new AuthError(400, `password must be at most ${PASSWORD_MAX_LENGTH} characters`, "INVALID_PASSWORD");
+  }
+  if (username && value.toLowerCase() === username.toLowerCase()) {
+    throw new AuthError(400, "password must not equal the username", "INVALID_PASSWORD");
+  }
+  return value;
+}
+
+/**
+ * Validate an optional display name.
+ * @param {unknown} value
+ * @param {string} fallback
+ * @returns {string}
+ * @throws {AuthError} 400 when present but invalid
+ */
+export function validateDisplayName(value, fallback) {
+  if (value === undefined || value === null || value === "") return fallback;
+  if (typeof value !== "string") {
+    throw new AuthError(400, "display name must be a string", "INVALID_DISPLAY_NAME");
+  }
+  const name = value.trim();
+  if (name.length < 1 || name.length > 32) {
+    throw new AuthError(400, "display name must be 1–32 characters", "INVALID_DISPLAY_NAME");
+  }
+  return name;
+}
+
+/**
+ * Parse a Cookie header into a plain object. Duplicate keys keep the first value.
+ * @param {string|undefined} header
+ * @returns {Record<string, string>}
+ */
+export function parseCookies(header) {
+  const cookies = Object.create(null);
+  if (typeof header !== "string" || header.length === 0) return cookies;
+  for (const pair of header.split(";")) {
+    const index = pair.indexOf("=");
+    if (index < 1) continue;
+    const name = pair.slice(0, index).trim();
+    if (!name || Object.prototype.hasOwnProperty.call(cookies, name)) continue;
+    let value = pair.slice(index + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+    try {
+      cookies[name] = decodeURIComponent(value);
+    } catch {
+      cookies[name] = value;
+    }
+  }
+  return cookies;
+}
+
+/**
+ * Build a Set-Cookie value. SameSite=Strict is the CSRF floor; HttpOnly keeps the
+ * token away from scripts; Secure is set only when the request arrived over TLS.
+ * @param {string} name
+ * @param {string} value
+ * @param {{maxAge?: number, secure?: boolean, sameSite?: "Strict"|"Lax"|"None", path?: string}} [options]
+ * @returns {string}
+ */
+export function serializeCookie(name, value, { maxAge, secure = false, sameSite = "Strict", path = "/" } = {}) {
+  const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${path}`, `SameSite=${sameSite}`, "HttpOnly"];
+  if (typeof maxAge === "number") parts.push(`Max-Age=${Math.max(0, Math.floor(maxAge))}`);
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+/** SHA-256 of a session token; only the hash is stored server-side. */
+function hashToken(token) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+/**
+ * Derive a scrypt key.
+ * @param {string} password
+ * @param {Buffer|string} salt
+ * @param {{N:number,r:number,p:number,maxmem:number}} params
+ * @returns {Promise<Buffer>}
+ */
+function derive(password, salt, params) {
+  return scrypt(password, salt, KEY_LENGTH, params);
+}
+
+/**
+ * Local account store. One JSON file, one process, no shared database.
+ */
+export class AuthStore {
+  /** @type {string} */
+  #dir;
+  /** @type {string} */
+  #file;
+  /** @type {Array<any>} */
+  #users = [];
+  /** @type {Map<string, {userId:string, createdAt:number, lastSeen:number, ip:string, userAgent:string}>} */
+  #sessions = new Map();
+  /** @type {Map<string, {fails:number, until:number}>} */
+  #lockouts = new Map();
+  /** @type {Promise<void>} */
+  #saveChain = Promise.resolve();
+  /** @type {(level:string, message:string)=>void} */
+  #log;
+
+  /**
+   * @param {{dir: string, filename?: string, log?: (level:string, message:string)=>void}} options
+   */
+  constructor({ dir, filename = "users.json", log } = {}) {
+    if (typeof dir !== "string" || dir.length === 0) {
+      throw new TypeError("AuthStore requires a data directory");
+    }
+    this.#dir = path.resolve(dir);
+    this.#file = path.join(this.#dir, filename);
+    this.#log = typeof log === "function" ? log : () => {};
+  }
+
+  /** Absolute path of the account file (safe to log; contains hashes, never plaintext). */
+  get file() {
+    return this.#file;
+  }
+
+  /** True once at least one account exists. Drives first-run "create owner" mode. */
+  hasUsers() {
+    return this.#users.length > 0;
+  }
+
+  /** Number of registered accounts. */
+  get userCount() {
+    return this.#users.length;
+  }
+
+  /**
+   * Load accounts from disk. A missing file is a clean first run; a corrupt file is
+   * moved aside so the console can still boot instead of bricking on bad JSON.
+   * @returns {Promise<void>}
+   */
+  async load() {
+    let raw;
+    try {
+      raw = await fs.readFile(this.#file, "utf8");
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      this.#log("warn", `auth: cannot read account file (${error?.code || error?.message}) — starting empty`);
+      return;
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      const backup = `${this.#file}.corrupt-${Date.now()}`;
+      try {
+        await fs.rename(this.#file, backup);
+      } catch {
+        /* best effort */
+      }
+      this.#log("err", `auth: account file was not valid JSON — moved to ${path.basename(backup)}`);
+      return;
+    }
+
+    const users = Array.isArray(parsed?.users) ? parsed.users : [];
+    const valid = [];
+    for (const user of users) {
+      if (
+        user &&
+        typeof user.id === "string" &&
+        typeof user.username === "string" &&
+        typeof user.hash === "string" &&
+        typeof user.salt === "string" &&
+        user.params &&
+        typeof user.params.N === "number"
+      ) {
+        valid.push({
+          id: user.id,
+          username: user.username,
+          displayName: typeof user.displayName === "string" ? user.displayName : user.username,
+          role: user.role === "owner" ? "owner" : "operator",
+          hash: user.hash,
+          salt: user.salt,
+          params: {
+            N: user.params.N,
+            r: Number(user.params.r) || 8,
+            p: Number(user.params.p) || 1,
+            maxmem: Math.max(Number(user.params.maxmem) || SCRYPT_PARAMS.maxmem, SCRYPT_PARAMS.maxmem),
+          },
+          createdAt: typeof user.createdAt === "string" ? user.createdAt : new Date().toISOString(),
+          lastLoginAt: typeof user.lastLoginAt === "string" ? user.lastLoginAt : null,
+          tutorialSeen: user.tutorialSeen === true,
+        });
+      }
+    }
+    this.#users = valid.slice(0, MAX_USERS);
+    if (valid.length !== users.length) {
+      this.#log("warn", `auth: dropped ${users.length - valid.length} malformed account record(s)`);
+    }
+  }
+
+  /**
+   * Public projection of an account. Never includes hash, salt, or params.
+   * @param {any} user
+   * @returns {{id:string, username:string, displayName:string, role:string, createdAt:string, lastLoginAt:string|null, tutorialSeen:boolean}}
+   */
+  publicUser(user) {
+    return {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      role: user.role,
+      createdAt: user.createdAt,
+      lastLoginAt: user.lastLoginAt,
+      tutorialSeen: user.tutorialSeen === true,
+      license: user.license ?? null,
+    };
+  }
+
+  /** Find a public account by id. */
+  findById(id) {
+    const user = this.#users.find((entry) => entry.id === id);
+    return user ? this.publicUser(user) : null;
+  }
+
+  /**
+   * Register an account. The first account is the owner; later accounts are operators.
+   * `license` is the entitlement snapshot minted by the license layer (null when sign-ups
+   * are open or this is the first-run owner).
+   * @param {{username:unknown, password:unknown, displayName?:unknown, license?:object|null}} input
+   * @returns {Promise<{user: object, session: {token:string, expiresAt:number}}>}
+   */
+  async register({ username, password, displayName, license = null } = {}) {
+    const handle = validateUsername(username);
+    const secret = validatePassword(password, handle);
+    const name = validateDisplayName(displayName, handle);
+
+    if (this.#users.length >= MAX_USERS) {
+      throw new AuthError(403, `account limit reached (${MAX_USERS})`, "USER_LIMIT");
+    }
+    if (this.#users.some((user) => user.username === handle)) {
+      throw new AuthError(409, "username already taken", "USERNAME_TAKEN");
+    }
+
+    const salt = randomBytes(SALT_BYTES);
+    const hash = await derive(secret, salt, SCRYPT_PARAMS);
+    const user = {
+      id: randomBytes(12).toString("hex"),
+      username: handle,
+      displayName: name,
+      role: this.#users.length === 0 ? "owner" : "operator",
+      hash: hash.toString("hex"),
+      salt: salt.toString("hex"),
+      params: { ...SCRYPT_PARAMS },
+      createdAt: new Date().toISOString(),
+      lastLoginAt: null,
+      tutorialSeen: false,
+      license: license && typeof license === "object" ? license : null,
+    };
+    this.#users.push(user);
+    await this.#save();
+    this.#log("ok", `auth: account created · ${handle} (${user.role})`);
+    return { user: this.publicUser(user), session: this.createSession(user.id, {}) };
+  }
+
+  /**
+   * Verify credentials and mint a session. Unknown users still pay the scrypt cost.
+   * @param {{username:unknown, password:unknown, ip?:string, userAgent?:string}} input
+   * @returns {Promise<{user: object, session: {token:string, expiresAt:number}}>}
+   */
+  async login({ username, password, ip = "", userAgent = "" } = {}) {
+    const handle = normalizeUsername(username);
+    const secret = typeof password === "string" ? password : "";
+
+    const lock = this.#lockouts.get(handle);
+    if (lock && lock.until > Date.now()) {
+      const seconds = Math.ceil((lock.until - Date.now()) / 1000);
+      throw new AuthError(429, `too many attempts — try again in ${seconds}s`, "LOCKED");
+    }
+
+    const user = this.#users.find((entry) => entry.username === handle);
+    let valid = false;
+    if (user) {
+      const derived = await derive(secret, Buffer.from(user.salt, "hex"), user.params);
+      const expected = Buffer.from(user.hash, "hex");
+      valid = derived.length === expected.length && timingSafeEqual(derived, expected);
+    } else {
+      await derive(secret, DUMMY_SALT, SCRYPT_PARAMS);
+    }
+
+    if (!valid) {
+      const fails = (lock?.fails || 0) + 1;
+      if (fails >= LOCKOUT_THRESHOLD) {
+        this.#lockouts.set(handle, { fails: 0, until: Date.now() + LOCKOUT_MS });
+        this.#log("warn", `auth: lockout armed for ${handle || "(empty)"}`);
+        throw new AuthError(429, "too many attempts — locked for 15 minutes", "LOCKED");
+      }
+      this.#lockouts.set(handle, { fails, until: 0 });
+      throw new AuthError(401, "invalid username or password", "INVALID_CREDENTIALS");
+    }
+
+    this.#lockouts.delete(handle);
+    user.lastLoginAt = new Date().toISOString();
+    await this.#save();
+    return { user: this.publicUser(user), session: this.createSession(user.id, { ip, userAgent }) };
+  }
+
+  /**
+   * Mint an opaque session. The raw token is returned once; only its SHA-256 is kept.
+   * @param {string} userId
+   * @param {{ip?:string, userAgent?:string}} [meta]
+   * @returns {{token:string, expiresAt:number}}
+   */
+  createSession(userId, { ip = "", userAgent = "" } = {}) {
+    const token = randomBytes(SESSION_BYTES).toString("base64url");
+    const now = Date.now();
+    this.#sessions.set(hashToken(token), {
+      userId,
+      createdAt: now,
+      lastSeen: now,
+      ip: String(ip).slice(0, 64),
+      userAgent: String(userAgent).slice(0, 200),
+    });
+    return { token, expiresAt: now + SESSION_TTL_MS };
+  }
+
+  /**
+   * Resolve a session token to a public account, sliding the idle window.
+   * @param {unknown} token
+   * @returns {object|null}
+   */
+  authenticate(token) {
+    if (typeof token !== "string" || token.length < 20 || token.length > MAX_TOKEN_LENGTH) return null;
+    const key = hashToken(token);
+    const session = this.#sessions.get(key);
+    if (!session) return null;
+
+    const now = Date.now();
+    if (now - session.createdAt > SESSION_TTL_MS || now - session.lastSeen > SESSION_IDLE_MS) {
+      this.#sessions.delete(key);
+      return null;
+    }
+    const user = this.#users.find((entry) => entry.id === session.userId);
+    if (!user) {
+      this.#sessions.delete(key);
+      return null;
+    }
+    session.lastSeen = now;
+    return this.publicUser(user);
+  }
+
+  /**
+   * Drop one session.
+   * @param {unknown} token
+   * @returns {boolean} true when a session was removed
+   */
+  logout(token) {
+    if (typeof token !== "string") return false;
+    return this.#sessions.delete(hashToken(token));
+  }
+
+  /** Drop every session for an account (password change, forced sign-out). */
+  logoutAll(userId) {
+    let removed = 0;
+    for (const [key, session] of this.#sessions) {
+      if (session.userId === userId) {
+        this.#sessions.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  /**
+   * Update display name and/or tutorial flag.
+   * @param {string} userId
+   * @param {{displayName?:unknown, tutorialSeen?:unknown}} patch
+   * @returns {Promise<object>}
+   */
+  async updateProfile(userId, patch = {}) {
+    const user = this.#users.find((entry) => entry.id === userId);
+    if (!user) throw new AuthError(401, "session no longer valid", "UNAUTHENTICATED");
+
+    if (patch.displayName !== undefined) {
+      user.displayName = validateDisplayName(patch.displayName, user.displayName);
+    }
+    if (patch.tutorialSeen !== undefined) {
+      if (typeof patch.tutorialSeen !== "boolean") {
+        throw new AuthError(400, "tutorialSeen must be true or false", "INVALID_INPUT");
+      }
+      user.tutorialSeen = patch.tutorialSeen;
+    }
+    await this.#save();
+    return this.publicUser(user);
+  }
+
+  /**
+   * Attach or replace an account's license entitlement snapshot (license layer only).
+   * @param {string} userId
+   * @param {{plan: string, days: number|null, expiresAt: string|null, keyPrefix?: string, revoked?: boolean}} license
+   * @returns {Promise<object|null>} the public account, or null when the id is unknown
+   */
+  async setLicense(userId, license) {
+    const user = this.#users.find((entry) => entry.id === userId);
+    if (!user) return null;
+    user.license = license && typeof license === "object" ? license : null;
+    await this.#save();
+    return this.publicUser(user);
+  }
+
+  /**
+   * Change a password after verifying the current one. All sessions for the account
+   * are revoked; the caller should mint a fresh session for the current browser.
+   * @param {string} userId
+   * @param {{currentPassword:unknown, newPassword:unknown}} input
+   * @returns {Promise<object>} the public account
+   */
+  async changePassword(userId, { currentPassword, newPassword } = {}) {
+    const user = this.#users.find((entry) => entry.id === userId);
+    if (!user) throw new AuthError(401, "session no longer valid", "UNAUTHENTICATED");
+
+    const current = typeof currentPassword === "string" ? currentPassword : "";
+    const derived = await derive(current, Buffer.from(user.salt, "hex"), user.params);
+    const expected = Buffer.from(user.hash, "hex");
+    if (derived.length !== expected.length || !timingSafeEqual(derived, expected)) {
+      throw new AuthError(401, "current password is incorrect", "INVALID_CREDENTIALS");
+    }
+
+    const next = validatePassword(newPassword, user.username);
+    if (next === current) {
+      throw new AuthError(400, "new password must differ from the current one", "INVALID_PASSWORD");
+    }
+
+    const salt = randomBytes(SALT_BYTES);
+    const hash = await derive(next, salt, SCRYPT_PARAMS);
+    user.salt = salt.toString("hex");
+    user.hash = hash.toString("hex");
+    user.params = { ...SCRYPT_PARAMS };
+    await this.#save();
+    this.logoutAll(user.id);
+    this.#log("ok", `auth: password changed · ${user.username}`);
+    return this.publicUser(user);
+  }
+
+  /** Remove expired sessions; called opportunistically by createSession/authenticate. */
+  pruneSessions() {
+    const now = Date.now();
+    for (const [key, session] of this.#sessions) {
+      if (now - session.createdAt > SESSION_TTL_MS || now - session.lastSeen > SESSION_IDLE_MS) {
+        this.#sessions.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Persist accounts atomically: write a 0600 temp file in the same directory, then
+   * rename over the target. Serialized so concurrent registrations cannot interleave.
+   * @returns {Promise<void>}
+   */
+  #save() {
+    const payload = JSON.stringify({ version: 1, users: this.#users }, null, 2);
+    this.#saveChain = this.#saveChain
+      .catch(() => {})
+      .then(async () => {
+        await fs.mkdir(this.#dir, { recursive: true });
+        const tmp = path.join(this.#dir, `.users-${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
+        await fs.writeFile(tmp, payload, { encoding: "utf8", mode: 0o600 });
+        await fs.rename(tmp, this.#file);
+      });
+    return this.#saveChain;
+  }
+}

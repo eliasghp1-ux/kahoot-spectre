@@ -1,0 +1,20 @@
+# deploy/docker-compose.yml — one-command off-PC hosts: `docker compose -f deploy/docker-compose.yml up -d --build`
+# Runs from the repo root; the named volume holds users.json + licenses.json across upgrades.
+# Put Caddy / nginx / a Cloudflare Tunnel in front for TLS, then set SPECTRE_TRUST_PROXY=1.
+
+services:
+  spectre:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "4242:4242"
+    environment:
+      SPECTRE_ACCESS: license
+      # SPECTRE_TRUST_PROXY: "1"   # uncomment only when behind a TLS reverse proxy
+    volumes:
+      - spectre-data:/var/data
+
+volumes:
+  spectre-data:

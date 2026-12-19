@@ -1,0 +1,23 @@
+{
+  "name": "kahoot-spectre",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SPECTRE — kahoothack.cv local-first live Kahoot control console",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "demo": "node server/index.js --demo",
+    "dev": "node --watch server/index.js",
+    "cli": "node cli.js",
+    "test": "node --test tests/",
+    "probe": "node tools/probe.js",
+    "keydump": "node tools/keydump.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.3"
+  }
+}

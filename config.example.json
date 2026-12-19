@@ -1,0 +1,12 @@
+{
+  "port": 4242,
+  "host": "127.0.0.1",
+  "settings": {
+    "delayMinMs": 350,
+    "delayMaxMs": 1200,
+    "accuracy": 100,
+    "joinDelayMs": 120,
+    "nameStyle": "ghost",
+    "maxBots": 100
+  }
+}

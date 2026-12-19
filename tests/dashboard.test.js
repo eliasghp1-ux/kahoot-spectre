@@ -1,0 +1,237 @@
+// tests/dashboard.test.js — static contract for the dashboard shell: no inline scripts,
+// a purely black-and-white stylesheet, and the `[hidden]` rule the auth gate depends on.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { assetVersion, renderAppJs, renderDashboardIndex } from "../server/assets.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const html = readFileSync(path.join(ROOT, "dashboard", "index.html"), "utf8");
+const css = readFileSync(path.join(ROOT, "dashboard", "styles.css"), "utf8");
+const js = readFileSync(path.join(ROOT, "dashboard", "app.js"), "utf8");
+
+test("dashboard HTML loads one external module and no inline script", () => {
+  const scripts = html.match(/<script\b[^>]*>/gi) || [];
+  assert.equal(scripts.length, 1, "exactly one script tag");
+  assert.match(scripts[0], /\bsrc="\.\/app\.js"/);
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i, "no inline script body");
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i, "no inline event handlers");
+  assert.match(html, /<link rel="stylesheet" href="\.\/styles\.css"/);
+});
+
+test("auth gate ids the controller wires are present", () => {
+  for (const id of ["auth-screen", "auth-form", "auth-tabs", "auth-login-tab", "auth-register-tab", "auth-username", "auth-password", "auth-confirm", "auth-submit", "auth-error", "auth-note"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
+  }
+  assert.match(js, /screen\.hidden\s*=\s*true/, "enterApp hides the gate via the hidden attribute");
+  assert.match(js, /screen\.hidden\s*=\s*false/, "lockApp shows the gate via the hidden attribute");
+});
+
+test("styles.css keeps the [hidden] override so the gate can close", () => {
+  // `.auth-screen { display:flex }` beats the UA `[hidden]` rule unless author CSS forces it.
+  assert.match(css, /\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/);
+  assert.match(css, /\.auth-screen\s*\{[^}]*display:\s*flex/);
+});
+
+test("served index.html pins content-hashed asset URLs", () => {
+  // Cloudflare caps browser cache TTL at 4h regardless of origin `no-cache`, so a stale
+  // styles.css/app.js can outlive a deploy unless the URL itself changes.
+  const rendered = renderDashboardIndex(path.join(ROOT, "dashboard"));
+  const hash = (body) => createHash("sha256").update(body).digest("hex").slice(0, 10);
+  assert.match(rendered, new RegExp(`href="\\./styles\\.css\\?v=${hash(css)}"`));
+  assert.match(rendered, new RegExp(`src="\\./app\\.js\\?v=${hash(renderAppJs(path.join(ROOT, "dashboard")))}"`), "app.js version hashes the served (stealth-pinned) body");
+  assert.match(js, /await import\(stealthVersion \? `\.\/stealth\.js\?v=\$\{stealthVersion\}` : "\.\/stealth\.js"\)/);
+
+  // The app.js hash flips when stealth.js changes — its import URL is pinned inside the body.
+  const tmp = path.join(ROOT, "dashboard");
+  const before = renderDashboardIndex(tmp);
+  assert.match(before, new RegExp(`name="spectre-stealth" content="[0-9a-f]{10}"`), "no placeholder left unrendered");
+  assert.match(before, new RegExp(`content="${assetVersion(tmp, "stealth.js")}"`));
+  assert.equal(rendered, renderDashboardIndex(path.join(ROOT, "dashboard")), "idempotent");
+});
+
+test("flooder auto-answer toggle is wired from the UI to the API", () => {
+  assert.match(html, /id="flood-autoanswer"/, "auto-answer switch exists");
+  assert.match(html, /role="switch"[^>]*aria-checked="false"[^>]*aria-label="auto-answer flood bots"|aria-label="auto-answer flood bots"/);
+  assert.match(js, /function readAutoAnswer\(\)/);
+  assert.match(js, /function toggleFloodAutoAnswer\(\)/);
+  assert.match(js, /autoAnswer/);
+  const floodStart = js.slice(js.indexOf("async function startFlood"), js.indexOf("async function spawnPool"));
+  assert.match(floodStart, /autoAnswer/, "startFlood sends the toggle");
+  assert.match(js, /\/api\/flood\/start/, "flood start endpoint");
+});
+
+test("flooder reaction-spam toggle and side reaction feed are wired from the UI to the API", () => {
+  assert.match(html, /id="flood-reactions"/, "reaction spam switch exists");
+  assert.match(html, /role="switch"[^>]*aria-checked="false"[^>]*aria-label="spam reactions from flood bots"/);
+  assert.match(html, /id="flood-reactions-row"/);
+  assert.match(html, /id="reaction-feed"/, "side reaction feed exists");
+  assert.match(html, /id="reaction-count"/, "reaction total exists");
+  assert.match(html, /id="reaction-empty"/, "reaction feed empty state exists");
+  assert.match(js, /function readReactionSpam\(\)/);
+  assert.match(js, /function toggleFloodReactions\(\)/);
+  assert.match(js, /function renderReactions\(snapshot\)/);
+  assert.match(js, /renderReactions, renderLogs/, "reaction feed is part of the render pipeline");
+  const floodStart = js.slice(js.indexOf("async function startFlood"), js.indexOf("async function spawnPool"));
+  assert.match(floodStart, /reactionSpam/, "startFlood sends the toggle");
+  const spawnPool = js.slice(js.indexOf("async function spawnPool"), js.indexOf("function stopFlood"));
+  assert.match(spawnPool, /reactionSpam/, "spawnPool sends the toggle");
+  assert.match(js, /bind\("flood-reactions", "click", toggleFloodReactions\)/);
+  assert.match(js, /bind\("flood-reactions-row", "click"/);
+});
+
+test("landing, console tabs, and owner key vault ids exist", () => {
+  for (const id of ["landing", "landing-enter", "have-key-link", "console-tabs", "tab-play", "tab-bots", "tab-system", "panel-play", "panel-bots", "panel-system", "account-plan", "licenses-card", "license-plan", "license-count", "license-note", "license-mint", "license-keys", "license-list", "license-empty", "license-stats", "auth-license", "auth-license-field"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
+  }
+  assert.equal((html.match(/data-panel-tab=/g) || []).length, 3, "three console tabs");
+  assert.equal((html.match(/class="panel[ "]/g) || []).length, 3, "three panels");
+  assert.match(js, /function setPanel\(name/);
+  assert.match(js, /function wireTabs\(\)/);
+  assert.match(js, /PANELS = \["play", "bots", "system"\]/);
+});
+
+test("license field, licenseRequired status, and owner admin calls are wired", () => {
+  assert.match(js, /authLicenseRequired = status\?\.licenseRequired === true/);
+  assert.match(js, /registerBody\.licenseKey = licenseKey/);
+  assert.match(js, /function loadLicenses\(\)/);
+  assert.match(js, /function mintLicenses\(button\)/);
+  assert.match(js, /function revokeLicense\(record\)/);
+  assert.match(js, /function renderLicenses\(\)/);
+  assert.match(js, /api\("GET", "\/api\/admin\/licenses"\)/);
+  assert.match(js, /api\("POST", "\/api\/admin\/licenses"/);
+  assert.match(js, /api\("POST", "\/api\/admin\/licenses\/revoke"/);
+  assert.match(js, /bind\("auth-license", "input"/);
+});
+
+test("stealth disguise: dedicated stylesheet, overlay ids, module, and Kahoot identity swap", () => {
+  const stealthJs = readFileSync(path.join(ROOT, "dashboard", "stealth.js"), "utf8");
+  const stealthCss = readFileSync(path.join(ROOT, "dashboard", "stealth.css"), "utf8");
+  assert.match(html, /<link rel="stylesheet" href="\.\/stealth\.css"/);
+  assert.match(html, /id="stealth-btn"/);
+  assert.match(html, /id="stealth"\s+class="stealth"\s+hidden/);
+  assert.match(js, /await import\(stealthVersion \? `\.\/stealth\.js\?v=\$\{stealthVersion\}` : "\.\/stealth\.js"\)/);
+  assert.match(js, /stealth = initStealth\(\(\) => store\.snapshot\)/);
+  assert.match(js, /stealth\?\.refresh\(\)/);
+  assert.match(stealthJs, /export function initStealth\(getSnapshot\)/);
+  assert.match(stealthJs, /document\.title = KAHOOT_TITLE/);
+  assert.match(stealthJs, /classList\.add\("stealth-on"\)/);
+  assert.match(stealthJs, /classList\.remove\("stealth-on"\)/);
+  assert.match(stealthJs, /event\.key === "Escape" && active/);
+  assert.match(stealthJs, /id="stealth-exit"/);
+  // The disguise sheet carries the real Kahoot palette (purple + the four answer tiles).
+  for (const hex of ["#46178f", "#e21b3c", "#1368ce", "#d89e00", "#26890c"]) {
+    assert.ok(stealthCss.toLowerCase().includes(hex), `${hex} is in stealth.css`);
+  }
+  assert.match(stealthCss, /body\.stealth-on \.app/);
+  const rendered = renderDashboardIndex(path.join(ROOT, "dashboard"));
+  const hash = (body) => createHash("sha256").update(body).digest("hex").slice(0, 10);
+  assert.match(rendered, new RegExp(`href="\\./stealth\\.css\\?v=${hash(stealthCss)}"`));
+  assert.match(rendered, new RegExp(`<meta name="spectre-stealth" content="${hash(stealthJs)}"`));
+  assert.equal(rendered.includes("__STEALTH_VERSION__"), false, "placeholder always replaced");
+});
+
+test("styles.css is strictly black and white — every color has r === g === b", () => {
+  const hexes = css.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+  assert.ok(hexes.length > 20, "palette present");
+  for (const hex of hexes) {
+    let body = hex.slice(1);
+    if (body.length === 3 || body.length === 4) body = body.slice(0, 3).split("").map((c) => c + c).join("");
+    if (body.length !== 6) continue;
+    const r = body.slice(0, 2).toLowerCase();
+    const g = body.slice(2, 4).toLowerCase();
+    const b = body.slice(4, 6).toLowerCase();
+    assert.ok(r === g && g === b, `${hex} is grayscale`);
+  }
+  const fns = css.match(/rgba?\([^)]*\)/g) || [];
+  for (const fn of fns) {
+    const [r, g, b] = (fn.match(/[\d.]+/g) || []).map(Number);
+    assert.ok(r === g && g === b, `${fn} is grayscale`);
+  }
+  assert.doesNotMatch(css, /\b(hsl|hsla|oklch|lab|lch|color-mix)\s*\(/i, "no other color syntaxes");
+});
+
+test("paid product shell: landing page, embedded access card, license field, and three console tabs", () => {
+  const stealthCss = readFileSync(path.join(ROOT, "dashboard", "stealth.css"), "utf8");
+  for (const id of ["landing", "landing-enter", "how", "features", "pricing", "faq", "have-key-link"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
+  }
+  assert.match(html, /class="landing"/);
+  assert.match(css, /body\.auth-locked\s+\.landing\s*\{[^}]*display:\s*block/);
+  assert.match(html, /id="auth-screen" class="auth-screen"/);
+  const landingAt = html.indexOf('id="landing"');
+  const authAt = html.indexOf('id="auth-screen"');
+  const appAt = html.indexOf('id="app-shell"');
+  assert.ok(landingAt > 0 && authAt > landingAt && authAt < appAt, "access card sits inside the landing hero");
+  for (const id of ["auth-license-field", "auth-license"]) assert.match(html, new RegExp(`id="${id}"`));
+  assert.match(js, /authLicenseRequired/);
+  assert.match(js, /licenseKey/);
+  assert.match(js, /licenseRequired/);
+
+  for (const tab of ["play", "bots", "system"]) {
+    assert.match(html, new RegExp(`data-panel-tab="${tab}"`), `tab ${tab} exists`);
+    assert.match(html, new RegExp(`data-panel="${tab}"`), `panel ${tab} exists`);
+  }
+  assert.match(html, /id="console-tabs"/);
+  assert.match(js, /function setPanel\(/);
+  assert.match(js, /function wireTabs\(/);
+  assert.doesNotMatch(html, /<details[^>]*id="advanced"/, "old details wrapper is gone");
+  const playPanel = html.slice(html.indexOf('data-panel="play"'), html.indexOf('data-panel="bots"'));
+  assert.match(playPanel, /id="target-btn"/);
+  assert.match(playPanel, /id="main-join-btn"/);
+  const botsPanel = html.slice(html.indexOf('data-panel="bots"'), html.indexOf('data-panel="system"'));
+  assert.match(botsPanel, /id="flood-start"/);
+  assert.match(botsPanel, /id="reaction-feed"/);
+  assert.match(stealthCss, /#46178f/, "disguise sheet keeps the real Kahoot palette out of styles.css");
+  assert.match(stealthCss, /#e21b3c/);
+  assert.match(stealthCss, /#1368ce/);
+  assert.match(stealthCss, /#d89e00/);
+  assert.match(stealthCss, /#26890c/);
+
+  const rendered = renderDashboardIndex(path.join(ROOT, "dashboard"));
+  assert.match(rendered, new RegExp(`href="\\./stealth\\.css\\?v=`), "stealth.css is cache-busted too");
+});
+
+test("disguise button + overlay are wired through stealth.js", () => {
+  const stealthJs = readFileSync(path.join(ROOT, "dashboard", "stealth.js"), "utf8");
+  assert.match(html, /id="stealth-btn"/);
+  assert.match(html, /id="stealth"[^>]*hidden/);
+  assert.match(html, /href="\.\/stealth\.css"/);
+  assert.match(html, /<meta name="spectre-stealth" content="__STEALTH_VERSION__"/);
+  assert.match(js, /const stealthVersion = document\.querySelector\('meta\[name="spectre-stealth"\]'\)/);
+  assert.match(js, /initStealth\(\(\) => store\.snapshot\)/);
+  assert.match(stealthJs, /export function initStealth\(getSnapshot\)/);
+  assert.match(stealthJs, /KAHOOT_TITLE = "Kahoot!"/);
+  assert.match(stealthJs, /document\.title = KAHOOT_TITLE/);
+  assert.match(stealthJs, /event\.key === "Escape"/);
+  assert.match(stealthJs, /stealth-on/);
+  assert.match(stealthJs, /id="stealth-exit"/);
+  assert.match(stealthJs, /data-shape/);
+  assert.match(stealthJs, /id="k-join-pin"/);
+  assert.match(stealthJs, /k-join/);
+  assert.match(stealthJs, /k-ring|k-timer/);
+  // The served app.js (renderAppJs) pins its stealth import; its own ?v= hashes that body.
+  const assetsJs = readFileSync(path.join(ROOT, "server", "assets.js"), "utf8");
+  const indexJs = readFileSync(path.join(ROOT, "server", "index.js"), "utf8");
+  assert.match(assetsJs, /export function renderAppJs\(dashboardDir\)/);
+  assert.match(assetsJs, /stealth\.js\?v=\$\{stealthVersion\}/);
+  assert.match(indexJs, /renderAppJs, renderDashboardIndex/);
+  assert.match(indexJs, /app\.get\("\/app\.js",[\s\S]*renderAppJs\(DASHBOARD\)/);
+});
+
+test("owner key vault is wired from the UI to /api/admin/licenses", () => {
+  for (const id of ["licenses-card", "license-plan", "license-count", "license-note", "license-mint", "license-keys", "license-list", "license-empty", "license-stats", "account-plan"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
+  }
+  assert.match(js, /function loadLicenses\(/);
+  assert.match(js, /function mintLicenses\(/);
+  assert.match(js, /function revokeLicense\(/);
+  assert.match(js, /\/api\/admin\/licenses/);
+  assert.match(js, /\/api\/admin\/licenses\/revoke/);
+  assert.match(js, /\["license-mint",/);
+});

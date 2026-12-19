@@ -1,0 +1,9 @@
+node_modules/
+config.json
+data/
+reports/
+deploy/bin/
+deploy/run-spectre.vbs
+deploy/run-tunnel.vbs
+*.log
+.DS_Store

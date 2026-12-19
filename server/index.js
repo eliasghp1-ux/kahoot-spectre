@@ -1,0 +1,385 @@
+// server/index.js — SPECTRE HTTP + WebSocket entrypoint.
+// Serves the dashboard, the JSON API, and the live state socket; boots demo mode with --demo.
+// Auth is on by default; --no-auth (or SPECTRE_AUTH=off) is the explicit local-trust escape hatch.
+
+import express from "express";
+import { createServer } from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { WebSocketServer, WebSocket } from "ws";
+
+import { SpectreStore } from "./state.js";
+import { loadConfig, resolveDataDir } from "./config.js";
+import { SpectreEngine } from "./engine.js";
+import { resolveReplayDir } from "./kahoot/persist.js";
+import { createRouter } from "./routes.js";
+import { renderAppJs, renderDashboardIndex } from "./assets.js";
+import { AuthStore, SESSION_COOKIE, parseCookies } from "./auth.js";
+import { createAuthRouter } from "./auth-routes.js";
+import { LICENSE_PLANS, LicenseStore } from "./licenses.js";
+import {
+  createRateLimiter,
+  isAllowedOrigin,
+  requireJsonBody,
+  requireSameOrigin,
+  securityHeaders,
+} from "./security.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const DASHBOARD = path.join(ROOT, "dashboard");
+const DATA = resolveDataDir(ROOT);
+const VERSION = "1.1.0";
+
+const argv = process.argv.slice(2);
+const demoMode = argv.includes("--demo");
+const authDisabled = argv.includes("--no-auth") || String(process.env.SPECTRE_AUTH || "").toLowerCase() === "off";
+// Closed by default: the first account is the owner; after that HTTP sign-ups are refused.
+// SPECTRE_SIGNUPS=open re-enables open registration up to the store's 20-account cap.
+const signups = String(process.env.SPECTRE_SIGNUPS || "").toLowerCase() === "open" ? "open" : "closed";
+// Who may create an account after the owner exists:
+//   license (default) — only a valid unused key from the owner's key vault (paid product)
+//   open              — anyone, up to the 20-account cap (SPECTRE_SIGNUPS=open alias)
+//   closed            — nobody; no key can open the door
+const accessRaw = String(process.env.SPECTRE_ACCESS || "").toLowerCase();
+const access = ["license", "open", "closed"].includes(accessRaw) ? accessRaw : signups === "open" ? "open" : "license";
+// Behind Render / a TLS reverse proxy, trust exactly one hop so req.ip and `req.secure`
+// read the real client instead of the proxy's loopback socket.
+const trustProxyRaw = process.env.SPECTRE_TRUST_PROXY;
+const trustProxy = trustProxyRaw === "1" ? 1 : trustProxyRaw === "0" ? false : process.env.RENDER ? 1 : false;
+const portFlag = argv.indexOf("--port");
+const hostFlag = argv.indexOf("--host");
+
+const config = loadConfig({ dir: ROOT });
+if (portFlag >= 0 && argv[portFlag + 1]) {
+  const parsed = Number(argv[portFlag + 1]);
+  if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) config.port = parsed;
+}
+if (hostFlag >= 0 && argv[hostFlag + 1]) config.host = argv[hostFlag + 1];
+
+const store = new SpectreStore({ version: VERSION });
+store.patch({ settings: config.settings });
+if (demoMode) store.set("app.demo", true);
+
+const engine = new SpectreEngine({ store, config, replayDir: resolveReplayDir(ROOT) });
+
+/* ---------------------------------------------------------------- accounts */
+
+const auth = new AuthStore({
+  dir: DATA,
+  log: (level, message) => store.log(level, message),
+});
+await auth.load();
+if (authDisabled) store.log("warn", "auth disabled by flag — every local request is trusted");
+
+const licenses = new LicenseStore({
+  dir: DATA,
+  log: (level, message) => store.log(level, message),
+});
+if (access === "license") await licenses.load();
+
+/* ------------------------------------------------------------------- http */
+
+const app = express();
+app.disable("x-powered-by");
+app.set("trust proxy", trustProxy);
+
+app.use(securityHeaders());
+app.use(createRateLimiter({ windowMs: 60 * 1000, max: 1500, name: "global", message: "too many requests — slow down" }));
+app.use(express.json({ limit: "256kb", strict: true }));
+app.use(requireJsonBody());
+app.use(requireSameOrigin());
+
+const authLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  name: "auth",
+  message: "too many auth requests — wait a few minutes",
+});
+const apiLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 600, name: "api" });
+
+app.use(
+  "/api/auth",
+  authLimiter,
+  createAuthRouter({ auth, disabled: authDisabled, signups: access === "open" ? "open" : "closed", licenses: access === "license" ? licenses : null }),
+);
+
+/** Paths that stay public: health probes for the CLI and boot checks. */
+const PUBLIC_API = new Set(["/health", "/api/health"]);
+
+app.use("/api", apiLimiter, (req, res, next) => {
+  if (authDisabled) {
+    req.user = null;
+    next();
+    return;
+  }
+  if (PUBLIC_API.has(req.path)) {
+    next();
+    return;
+  }
+  const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+  const user = auth.authenticate(token);
+  if (!user) {
+    res.status(401).json({ ok: false, error: "sign in required", code: "UNAUTHENTICATED" });
+    return;
+  }
+  // Paid-product gate: a non-owner account whose key ran out (or was revoked) can sign
+  // in and read its own status, but every other API call answers 402 until renewed.
+  if (access === "license" && user.role !== "owner" && !LicenseStore.entitlement(user).active) {
+    res.status(402).json({ ok: false, error: "license expired or revoked — renew to continue", code: "LICENSE_INACTIVE" });
+    return;
+  }
+  req.user = user;
+  next();
+});
+
+app.use("/api", createRouter({ store, engine, config, licenses, auth, access }));
+
+/** index.html with content-hashed asset URLs; never cached so a deploy lands at once. */
+const sendIndex = (res, status = 200) => {
+  res.status(status);
+  res.setHeader("Cache-Control", "no-store");
+  res.type("html").send(renderDashboardIndex(DASHBOARD));
+};
+
+app.get(["/", "/index.html"], (_req, res) => sendIndex(res));
+
+// app.js is loaded through `?v=<hash>` (uncacheable URL), but its static import of
+// ./stealth.js would otherwise sit behind Cloudflare's 4h static-asset cache under a
+// stable URL. Pin that import to stealth.js's own content hash as it is served.
+app.get("/app.js", (_req, res) => {
+  res.setHeader("Cache-Control", "no-cache");
+  res.type("application/javascript").send(renderAppJs(DASHBOARD));
+});
+
+app.use(
+  express.static(DASHBOARD, {
+    index: false,
+    extensions: ["html"],
+    etag: true,
+    maxAge: 0,
+    setHeaders: (res) => res.setHeader("Cache-Control", "no-cache"),
+  }),
+);
+
+app.use((req, res) => {
+  if (req.path.startsWith("/api/")) {
+    res.status(404).json({ ok: false, error: "Unknown API route" });
+    return;
+  }
+  sendIndex(res, 404);
+});
+
+app.use((error, _req, res, _next) => {
+  store.log("err", `HTTP ${error.status || 500}: ${error.message}`);
+  if (res.headersSent) return;
+  res.status(error.status || 500).json({ ok: false, error: error.message || "Internal error" });
+});
+
+/* -------------------------------------------------------------------- ws */
+
+const server = createServer(app);
+const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 64 * 1024 });
+
+/**
+ * True while a socket's account may still read console state. Re-reads the account on
+ * every broadcast so a revoke or expiry cuts live sockets too, not only new handshakes.
+ * @param {import("ws").WebSocket & { user?: { id: string, role: string } }} client
+ * @returns {boolean}
+ */
+const socketEntitled = (client) => {
+  if (access !== "license" || !client.user || client.user.role === "owner") return true;
+  const fresh = auth.findById(client.user.id);
+  return Boolean(fresh && LicenseStore.entitlement(fresh).active);
+};
+
+const broadcast = (payload) => {
+  const frame = JSON.stringify(payload);
+  for (const client of wss.clients) {
+    if (client.readyState !== WebSocket.OPEN) continue;
+    if (!socketEntitled(client)) {
+      try {
+        client.close(1008, "license inactive");
+      } catch {
+        /* already closing */
+      }
+      continue;
+    }
+    try {
+      client.send(frame);
+    } catch {
+      /* client vanished mid-frame */
+    }
+  }
+};
+
+let stateFrame = null;
+const flushState = () => {
+  stateFrame = null;
+  broadcast({ type: "state", data: store.get() });
+};
+const scheduleState = () => {
+  if (stateFrame) return;
+  stateFrame = setTimeout(flushState, 80);
+};
+
+store.onState(scheduleState);
+store.onLog((entry) => broadcast({ type: "log", data: entry }));
+
+wss.on("connection", (socket, request) => {
+  const origin = request.headers.origin;
+  if (origin) {
+    let wellFormed = false;
+    try {
+      new URL(origin);
+      wellFormed = true;
+    } catch {
+      /* malformed Origin header */
+    }
+    if (!wellFormed) {
+      socket.close(1008, "invalid origin");
+      return;
+    }
+    if (!isAllowedOrigin(origin, request.headers.host)) {
+      socket.close(1008, "cross-origin socket rejected");
+      return;
+    }
+  }
+
+  if (!authDisabled) {
+    const token = parseCookies(request.headers.cookie)[SESSION_COOKIE];
+    const user = auth.authenticate(token);
+    if (!user) {
+      socket.close(1008, "authentication required");
+      return;
+    }
+    // Paid gate: a revoked/expired operator keeps auth routes but no live state feed.
+    if (access === "license" && user.role !== "owner" && !LicenseStore.entitlement(user).active) {
+      socket.close(1008, "license inactive");
+      return;
+    }
+    socket.user = user;
+  }
+
+  socket.isAlive = true;
+  socket.on("pong", () => {
+    socket.isAlive = true;
+  });
+  socket.on("error", () => {
+    /* never crash on a client socket */
+  });
+
+  try {
+    socket.send(JSON.stringify({ type: "state", data: store.get() }));
+  } catch {
+    /* client already gone */
+  }
+});
+
+const heartbeat = setInterval(() => {
+  for (const socket of wss.clients) {
+    if (socket.isAlive === false) {
+      socket.terminate();
+      continue;
+    }
+    socket.isAlive = false;
+    try {
+      socket.ping();
+    } catch {
+      /* noop */
+    }
+  }
+}, 30_000);
+
+const sessionSweep = setInterval(() => auth.pruneSessions(), 10 * 60 * 1000);
+sessionSweep.unref();
+
+/* ------------------------------------------------------------------ boot */
+
+const banner = () => {
+  const mode = demoMode ? "DEMO" : "LIVE";
+  const accessLabel = authDisabled ? "OFF" : access;
+  const lines = [
+    "",
+    "  \x1b[38;5;255m███████╗██████╗ ███████╗ ██████╗████████╗██████╗ ███████╗\x1b[0m",
+    "  \x1b[38;5;255m██╔════╝██╔══██╗██╔════╝██╔════╝╚══██╔══╝██╔══██╗██╔════╝\x1b[0m",
+    "  \x1b[38;5;255m███████╗██████╔╝█████╗  ██║        ██║   ██████╔╝█████╗\x1b[0m",
+    "  \x1b[38;5;255m╚════██║██╔═══╝ ██╔══╝  ██║        ██║   ██╔══██╗██╔══╝\x1b[0m",
+    "  \x1b[38;5;255m███████║██║     ███████╗╚██████╗   ██║   ██║  ██║███████╗\x1b[0m",
+    "  \x1b[38;5;255m╚══════╝╚═╝     ╚══════╝ ╚═════╝   ╚═╝   ╚═╝  ╚═╝╚══════╝\x1b[0m",
+    "",
+    `  \x1b[38;5;245msilent. precise. everywhere.\x1b[0m`,
+    "",
+    `  \x1b[38;5;255m▸\x1b[0m console   \x1b[4mhttp://${config.host}:${config.port}\x1b[0m`,
+    `  \x1b[38;5;255m▸\x1b[0m mode      ${mode}`,
+    `  \x1b[38;5;255m▸\x1b[0m auth      ${authDisabled ? "OFF" : "ON"}`,
+    `  \x1b[38;5;255m▸\x1b[0m access    ${accessLabel}${accessLabel === "license" ? ` (${Object.keys(LICENSE_PLANS).join("/")})` : ""}`,
+    `  \x1b[38;5;255m▸\x1b[0m version   ${VERSION}`,
+    "",
+  ];
+  console.log(lines.join("\n"));
+};
+
+server.on("error", (error) => {
+  if (error.code === "EADDRINUSE") {
+    console.error(`\n[spectre] port ${config.port} is already in use. Run: npm start -- --port ${config.port + 1}\n`);
+    process.exit(1);
+  }
+  console.error(`[spectre] server error: ${error.message}`);
+  process.exit(1);
+});
+
+server.listen(config.port, config.host, async () => {
+  banner();
+  for (const warning of config.warnings || []) {
+    store.log("warn", `config: ${warning}`);
+    console.log(`  \x1b[38;5;214m!\x1b[0m config: ${warning}`);
+  }
+  const loopback = ["127.0.0.1", "localhost", "::1"].includes(String(config.host));
+  if (!loopback) {
+    const warning = `bound to ${config.host} — the console is reachable beyond this machine. Put it behind TLS.`;
+    store.log("warn", warning);
+    console.log(`  \x1b[38;5;214m!\x1b[0m ${warning}`);
+  }
+  if (!authDisabled && !auth.hasUsers()) {
+    store.log("info", "No accounts yet — the first sign-up becomes the owner account.");
+    console.log("  \x1b[38;5;245mfirst run: create the owner account in the browser\x1b[0m");
+  } else if (!authDisabled && signups !== "open") {
+    store.log("info", "Sign-ups closed — existing accounts only (SPECTRE_SIGNUPS=open to allow more).");
+  }
+  if (demoMode) {
+    await engine.startDemo();
+  } else {
+    store.log("info", "Console ready · set a PIN to begin");
+  }
+  console.log("  \x1b[38;5;245mpress ctrl+c to stop\x1b[0m\n");
+});
+
+let shuttingDown = false;
+const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  clearInterval(heartbeat);
+  clearInterval(sessionSweep);
+  console.log("\n[spectre] shutting down…");
+  engine.shutdown();
+  for (const socket of wss.clients) {
+    try {
+      socket.close(1001, "server shutdown");
+    } catch {
+      /* noop */
+    }
+  }
+  wss.close();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 800).unref();
+};
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+process.on("unhandledRejection", (reason) => {
+  store.log("err", `Unhandled rejection: ${reason?.message || reason}`);
+});
+process.on("uncaughtException", (error) => {
+  store.log("err", `Uncaught exception: ${error.message}`);
+});

@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<!-- dashboard/index.html — SPECTRE: public landing + access panel, then the single-page console
+     (play · bots · system) with the Kahoot-lookalike disguise overlay. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="description" content="SPECTRE — live Kahoot answer key, auto-answering player, bot flooder with reaction spam, and a disguise that looks exactly like the game." />
+  <meta name="spectre-stealth" content="__STEALTH_VERSION__" />
+  <title>SPECTRE — win every Kahoot</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='6'%20fill='%23000000'/%3E%3Cpath%20d='M16%205l9%2011-9%2011-9-11z'%20fill='%23ffffff'/%3E%3Cpath%20d='M16%2011l3.6%205-3.6%205-3.6-5z'%20fill='%23000000'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./stealth.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="auth-locked">
+  <!-- ── landing (shown while signed out) ─────────────────────────────── -->
+  <div id="landing" class="landing">
+    <nav class="land-nav" aria-label="site">
+      <span class="land-brand">SPECTRE<span class="brand-mark" aria-hidden="true">//</span></span>
+      <div class="land-links">
+        <a href="#how">how it works</a>
+        <a href="#features">features</a>
+        <a href="#pricing">pricing</a>
+        <a href="#faq">faq</a>
+        <button type="button" class="btn btn-primary btn-sm" id="landing-enter">open console</button>
+      </div>
+    </nav>
+
+    <header class="land-hero">
+      <div class="land-copy">
+        <span class="land-kicker">live kahoot companion · undetectable on screen</span>
+        <h1 class="land-h1">every answer, every bot,<br />zero suspicion.</h1>
+        <p class="land-lead">Lock a game PIN and SPECTRE reads the live question stream: correct answers in your hand before the tiles finish loading, a lobby full of bots when you want chaos, and a disguise button that turns the whole tab into the game itself.</p>
+        <div class="land-cta">
+          <a class="btn btn-primary" href="#pricing">get access</a>
+          <a class="btn btn-ghost" href="#how">see how it works</a>
+        </div>
+        <dl class="land-stats">
+          <div><dt>answer latency</dt><dd>&lt; 1 s</dd></div>
+          <div><dt>bots per flood</dt><dd>200</dd></div>
+          <div><dt>looks like</dt><dd>kahoot</dd></div>
+        </dl>
+      </div>
+
+      <!-- access panel: the existing auth gate, embedded in the hero -->
+      <div id="auth-screen" class="auth-screen" hidden>
+        <div class="auth-box">
+          <div class="auth-brand">
+            <span class="auth-mark" aria-hidden="true">//</span>
+            <span class="auth-word">SPECTRE</span>
+          </div>
+          <h2 class="auth-title" id="auth-heading">sign in to your console</h2>
+          <p class="auth-copy" id="auth-copy">One account per key. Sign in to lock a PIN and start playing.</p>
+
+          <div class="auth-tabs" id="auth-tabs" role="tablist" aria-label="account mode">
+            <button type="button" class="auth-tab active" id="auth-login-tab" data-auth-tab="login" role="tab" aria-selected="true">sign in</button>
+            <button type="button" class="auth-tab" id="auth-register-tab" data-auth-tab="register" role="tab" aria-selected="false">create account</button>
+          </div>
+
+          <form id="auth-form" class="auth-form" novalidate autocomplete="on">
+            <label class="field">
+              <span class="label">username</span>
+              <input class="input mono" id="auth-username" name="username" type="text" maxlength="24" autocomplete="username" spellcheck="false" autocapitalize="none" required />
+            </label>
+
+            <label class="field hidden" id="auth-display-field">
+              <span class="label">display name</span>
+              <input class="input" id="auth-display" name="displayName" type="text" maxlength="32" autocomplete="nickname" placeholder="optional" />
+            </label>
+
+            <label class="field">
+              <span class="label">password</span>
+              <input class="input" id="auth-password" name="password" type="password" maxlength="200" autocomplete="current-password" required />
+              <span class="auth-hint" id="auth-hint">10 characters minimum</span>
+            </label>
+
+            <label class="field hidden" id="auth-confirm-field">
+              <span class="label">confirm password</span>
+              <input class="input" id="auth-confirm" name="confirm" type="password" maxlength="200" autocomplete="new-password" />
+            </label>
+
+            <label class="field hidden" id="auth-license-field">
+              <span class="label">license key</span>
+              <input class="input mono" id="auth-license" name="licenseKey" type="text" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="SPECTRE-XXXXX-XXXXX-XXXXX" />
+              <span class="auth-hint" id="auth-license-hint">the key you were sent — it becomes this account's access</span>
+            </label>
+
+            <p class="auth-error hidden" id="auth-error" role="alert"></p>
+
+            <button class="btn btn-primary auth-submit" id="auth-submit" type="submit">sign in</button>
+          </form>
+
+          <p class="auth-note" id="auth-note">keys are issued by the operator</p>
+        </div>
+      </div>
+    </header>
+
+    <section class="land-section" id="how" aria-label="how it works">
+      <h2 class="land-h2">three steps. that's it.</h2>
+      <div class="land-steps">
+        <article class="land-step">
+          <span class="step">1</span>
+          <h3>lock the PIN</h3>
+          <p>The host shares a game PIN. Type it in — SPECTRE joins the live stream and starts reading every question the moment it appears.</p>
+        </article>
+        <article class="land-step">
+          <span class="step">2</span>
+          <h3>play or flood</h3>
+          <p>Answer as yourself with the correct tile highlighted, or send a lobby of bots with custom names, auto-answers and reaction spam.</p>
+        </article>
+        <article class="land-step">
+          <span class="step">3</span>
+          <h3>look innocent</h3>
+          <p>One button swaps the tab to a pixel-true Kahoot player screen — real question, real timer, real tiles. Press Esc and the console is back.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="land-section" id="features" aria-label="features">
+      <h2 class="land-h2">everything in the console</h2>
+      <div class="land-grid">
+        <article class="land-feature"><h3>live answer key</h3><p>Correct answer read straight from the game stream — no quiz ID, no lookup, works on any public or private Kahoot.</p></article>
+        <article class="land-feature"><h3>auto-answering player</h3><p>Your own account answers correctly the instant the question opens, inside the top speed-score band.</p></article>
+        <article class="land-feature"><h3>bot flooder</h3><p>Up to 200 throwaway players per flood with custom prefixes, pasted name lists, or styled random names.</p></article>
+        <article class="land-feature"><h3>perfect-score bots</h3><p>Flip auto-answer and every bot answers from the live key — the leaderboard turns into your lobby.</p></article>
+        <article class="land-feature"><h3>reaction spam</h3><p>Every bot spams Kahoot reactions on the side panel, staggered 2–5 s, so the host sees a crowd going wild.</p></article>
+        <article class="land-feature"><h3>kahoot disguise</h3><p>A full-screen, pixel-true Kahoot player UI — tab title, favicon and colours included — so nobody next to you sees a cheat tool.</p></article>
+      </div>
+    </section>
+
+    <section class="land-section" id="pricing" aria-label="pricing">
+      <h2 class="land-h2">plans</h2>
+      <p class="land-sub">One key, one account. Plans run from the moment you redeem the key. Keys are sent to you directly after payment.</p>
+      <div class="land-grid land-pricing">
+        <article class="land-plan">
+          <h3>day pass</h3>
+          <p class="land-price">€3</p>
+          <ul><li>24 hours of access</li><li>every feature</li><li>one account</li></ul>
+          <a class="btn btn-ghost" href="#access" data-plan-cta="day">get a day key</a>
+        </article>
+        <article class="land-plan land-plan-featured">
+          <h3>week</h3>
+          <p class="land-price">€7</p>
+          <ul><li>7 days of access</li><li>every feature</li><li>one account</li></ul>
+          <a class="btn btn-primary" href="#access" data-plan-cta="week">get a week key</a>
+        </article>
+        <article class="land-plan">
+          <h3>month</h3>
+          <p class="land-price">€15</p>
+          <ul><li>30 days of access</li><li>every feature</li><li>one account</li></ul>
+          <a class="btn btn-ghost" href="#access" data-plan-cta="month">get a month key</a>
+        </article>
+        <article class="land-plan">
+          <h3>lifetime</h3>
+          <p class="land-price">€40</p>
+          <ul><li>never expires</li><li>every feature</li><li>one account</li></ul>
+          <a class="btn btn-ghost" href="#access" data-plan-cta="lifetime">get a lifetime key</a>
+        </article>
+      </div>
+      <p class="land-fine">Have a key? <a href="#access" id="have-key-link">Create your account</a> and paste it in — access starts instantly.</p>
+    </section>
+
+    <section class="land-section" id="faq" aria-label="faq">
+      <h2 class="land-h2">questions</h2>
+      <details class="land-faq"><summary>Does it need the quiz ID?</summary><p>No. SPECTRE reads the question, the choices and the correct flag out of the live game stream the host is already broadcasting.</p></details>
+      <details class="land-faq"><summary>Will anyone see me cheating?</summary><p>On the host's side you look like a normal player. Next to you, press the disguise button — the tab turns into a real-looking Kahoot player screen, and Esc brings you back.</p></details>
+      <details class="land-faq"><summary>Can I use it on my phone?</summary><p>The console and the disguise are responsive; the host screen's key is what the console reads, so any device with the PIN works.</p></details>
+      <details class="land-faq"><summary>What happens when my key expires?</summary><p>Sign-in still works, the console stops answering and shows a renewal note. Paste a new key and you are back.</p></details>
+      <details class="land-faq"><summary>How do I get a key?</summary><p>Keys are minted in batches by the operator and sent to you after payment. Create the account with the key — each key opens exactly one account.</p></details>
+    </section>
+
+    <footer class="land-foot">
+      <span>SPECTRE<span class="brand-mark" aria-hidden="true">//</span></span>
+      <span class="muted">play smart. stay invisible.</span>
+    </footer>
+  </div>
+
+  <!-- ── app ───────────────────────────────────────────────────────────── -->
+  <div class="app" id="app-shell">
+    <header class="bar">
+      <div class="bar-left">
+        <span class="brand">SPECTRE<span class="brand-mark" aria-hidden="true">//</span></span>
+        <span class="conn"><span id="conn-dot" class="dot" aria-hidden="true"></span><span id="conn-label" class="mono muted">offline</span></span>
+        <span id="demo-badge" class="pill pill-demo hidden">demo</span>
+      </div>
+      <div class="bar-right">
+        <span class="target-chip mono" id="target-chip">no target</span>
+        <span class="clock mono" id="clock">00:00:00</span>
+        <button id="stealth-btn" type="button" class="btn btn-primary btn-sm" title="looks exactly like Kahoot — Esc to come back">disguise</button>
+        <button id="report-btn" type="button" class="btn btn-ghost btn-sm">report</button>
+        <button id="reset-btn" type="button" class="btn btn-danger btn-sm">reset</button>
+        <span class="who" id="who-name">—</span>
+        <button id="side-logout" type="button" class="btn btn-ghost btn-sm">sign out</button>
+      </div>
+    </header>
+
+    <nav class="console-tabs" id="console-tabs" role="tablist" aria-label="console sections">
+      <button type="button" class="console-tab active" id="tab-play" data-panel-tab="play" role="tab" aria-selected="true">play</button>
+      <button type="button" class="console-tab" id="tab-bots" data-panel-tab="bots" role="tab" aria-selected="false">bots</button>
+      <button type="button" class="console-tab" id="tab-system" data-panel-tab="system" role="tab" aria-selected="false">system</button>
+    </nav>
+
+    <main class="page">
+      <!-- ══ panel: play ═══════════════════════════════════════════════ -->
+      <div class="panel active" data-panel="play" id="panel-play" role="tabpanel" aria-labelledby="tab-play">
+        <!-- 1 · lock on -->
+        <section class="card lock-card" aria-label="lock on">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title"><span class="step">1</span> lock on</h2>
+              <p class="card-sub">enter the game PIN — the key comes from the live game</p>
+            </div>
+            <span class="badge" id="target-status">idle</span>
+          </div>
+          <div class="row">
+            <input class="input mono input-pin" id="pin-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="1234567" autocomplete="off" spellcheck="false" aria-label="game PIN" />
+            <button class="btn btn-primary" id="target-btn" type="button">lock on</button>
+          </div>
+          <div class="progress" id="target-progress-wrap" role="progressbar" aria-label="quiz progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="progress-fill" id="target-progress"></div>
+          </div>
+          <dl class="kv">
+            <div class="kv-row"><dt class="label">pin</dt><dd class="mono" id="target-pin">—</dd></div>
+            <div class="kv-row"><dt class="label">quiz</dt><dd class="muted" id="target-title">auto-discovered from the game</dd></div>
+          </dl>
+          <details class="fold">
+            <summary>optional — pre-load a quiz by UUID</summary>
+            <div class="row">
+              <input class="input mono" id="quiz-input" type="text" placeholder="quiz uuid" autocomplete="off" spellcheck="false" aria-label="quiz uuid" />
+              <button class="btn btn-ghost" id="oracle-load-btn" type="button">pre-load</button>
+            </div>
+          </details>
+        </section>
+
+        <!-- 2 · main player -->
+        <section class="card main-card" aria-label="main player">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title"><span class="step">2</span> join as player</h2>
+              <p class="card-sub">your own handle — answers from the live key</p>
+            </div>
+            <span class="badge" id="main-status">offline</span>
+          </div>
+          <div class="row">
+            <input class="input" id="main-name" type="text" maxlength="40" placeholder="ghost_01" autocomplete="off" spellcheck="false" aria-label="player name" />
+            <button class="btn btn-primary" id="main-join-btn" type="button">join</button>
+          </div>
+          <p class="who-line">playing as <strong id="main-player-name">not joined</strong></p>
+          <div class="stats-row">
+            <div class="stat"><span class="label">score</span><span class="mono stat-value" id="main-score">0</span></div>
+            <div class="stat"><span class="label">rank</span><span class="mono stat-value" id="main-rank">—</span></div>
+            <div class="stat"><span class="label">streak</span><span class="mono stat-value" id="main-streak">0</span></div>
+            <div class="stat"><span class="label">correct</span><span class="mono stat-value" id="main-correct">0</span></div>
+            <div class="stat"><span class="label">wrong</span><span class="mono stat-value" id="main-wrong">0</span></div>
+          </div>
+        </section>
+
+        <!-- live question -->
+        <section class="card question-card" aria-label="live question">
+          <div class="card-head">
+            <div class="row gap-sm">
+              <h2 class="card-title">live question</h2>
+              <span class="mono muted"><span id="q-number">0</span> / <span id="q-total">0</span></span>
+            </div>
+            <span class="badge" id="q-status">idle</span>
+          </div>
+          <div class="q-body">
+            <h3 class="q-text" id="q-text">waiting for a target</h3>
+            <div class="timer">
+              <div class="timer-track"><div class="timer-fill" id="q-timer-fill"></div></div>
+              <span class="mono timer-value" id="q-timer">00:00</span>
+            </div>
+          </div>
+          <div class="answers" id="answers" role="group" aria-label="answer choices"></div>
+          <div class="card-foot"><span class="muted mono" id="q-source">key · no key</span></div>
+        </section>
+
+        <!-- log -->
+        <section class="card log-card" aria-label="live log">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">live log</h2>
+              <p class="card-sub">stream</p>
+            </div>
+            <div class="row gap-sm">
+              <input class="input input-sm" id="log-filter" type="text" placeholder="filter…" autocomplete="off" spellcheck="false" aria-label="filter log" />
+              <button class="btn btn-ghost btn-sm" id="log-export" type="button">export</button>
+              <button class="btn btn-ghost btn-sm" id="log-clear" type="button">clear</button>
+            </div>
+          </div>
+          <div class="log-stream" id="log-list" role="log" aria-label="live log"></div>
+        </section>
+      </div>
+
+      <!-- ══ panel: bots ═══════════════════════════════════════════════ -->
+      <div class="panel" data-panel="bots" id="panel-bots" role="tabpanel" aria-labelledby="tab-bots" hidden>
+        <!-- 3 · flooder -->
+        <section class="card flood-card" aria-label="bot flooder">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title"><span class="step">3</span> bot flooder</h2>
+              <p class="card-sub">throwaway joins — custom or random names, optional auto-answer and reaction spam</p>
+            </div>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span class="label">how many</span>
+              <input class="input" id="flood-count" type="number" min="1" max="200" step="1" value="25" />
+            </label>
+            <label class="field">
+              <span class="label">names</span>
+              <select class="select" id="flood-name-mode">
+                <option value="random" selected>random names</option>
+                <option value="custom">custom names</option>
+              </select>
+            </label>
+            <label class="field" id="flood-style-field">
+              <span class="label">random style</span>
+              <select class="select" id="flood-name-style">
+                <option value="ghost" selected>ghost</option>
+                <option value="agent">agent</option>
+                <option value="meme">meme</option>
+                <option value="clean">clean</option>
+                <option value="unicode">unicode</option>
+              </select>
+            </label>
+            <label class="field hidden" id="flood-custom-fields">
+              <span class="label">custom name or prefix</span>
+              <input class="input mono" id="flood-prefix" type="text" maxlength="24" placeholder="ghost → ghost1, ghost2, …" autocomplete="off" spellcheck="false" />
+            </label>
+          </div>
+          <label class="field hidden" id="flood-names-field">
+            <span class="label">or paste exact names (comma or newline separated, up to 200)</span>
+            <textarea class="input mono textarea" id="flood-names" rows="2" placeholder="alex, sam, jordan, taylor" spellcheck="false"></textarea>
+          </label>
+          <p class="hint" id="flood-hint">each bot gets a unique random name in the chosen style.</p>
+          <div class="module" id="flood-autoanswer-row">
+            <div>
+              <span class="module-title">auto-answer</span>
+              <p class="module-sub muted">every flood bot answers with the live key — perfect score</p>
+            </div>
+            <button type="button" class="switch" id="flood-autoanswer" role="switch" aria-checked="false" aria-label="auto-answer flood bots"></button>
+          </div>
+          <div class="module" id="flood-reactions-row">
+            <div>
+              <span class="module-title">reaction spam</span>
+              <p class="module-sub muted">every flood bot spams reactions on the side — random 2–5s cadence</p>
+            </div>
+            <button type="button" class="switch" id="flood-reactions" role="switch" aria-checked="false" aria-label="spam reactions from flood bots"></button>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" id="flood-start" type="button">start flood</button>
+            <button class="btn btn-ghost" id="spawn-btn" type="button">spawn pool</button>
+            <button class="btn btn-danger" id="flood-stop" type="button">stop flood</button>
+          </div>
+        </section>
+
+        <!-- bots -->
+        <section class="card bots-card" aria-label="bots">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">bots <span class="badge badge-count"><span class="mono" id="bot-count">0</span> alive</span></h2>
+              <p class="card-sub">live roster — name, status, score</p>
+            </div>
+            <button class="btn btn-danger btn-sm" id="stop-all-btn" type="button">stop all</button>
+          </div>
+          <div class="bots-split">
+            <div class="bot-list" id="bot-grid"></div>
+            <aside class="reaction-side" aria-label="bot reactions">
+              <div class="reaction-side-head">
+                <span class="label">reactions</span>
+                <span class="mono muted" id="reaction-count">0</span>
+              </div>
+              <div class="reaction-feed" id="reaction-feed"></div>
+              <p class="empty reaction-empty" id="reaction-empty">no reactions yet — turn on reaction spam.</p>
+            </aside>
+          </div>
+          <p class="empty" id="bot-empty">no bots yet — start a flood or spawn a pool.</p>
+        </section>
+      </div>
+
+      <!-- ══ panel: system ═════════════════════════════════════════════ -->
+      <div class="panel" data-panel="system" id="panel-system" role="tabpanel" aria-labelledby="tab-system" hidden>
+        <section class="card" aria-label="modules">
+          <div class="card-head"><div><h2 class="card-title">modules</h2><p class="card-sub">what the engine is allowed to do</p></div></div>
+          <div class="module-list">
+            <div class="module" data-module="autoAnswer">
+              <div><span class="module-title">autoAnswer</span><p class="module-sub muted">answer automatically from the live key</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="autoAnswer"></button>
+            </div>
+            <div class="module" data-module="flooder">
+              <div><span class="module-title">flooder</span><p class="module-sub muted">flood joins — auto-answer toggle sets whether they answer</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="false" aria-label="flooder"></button>
+            </div>
+            <div class="module" data-module="swarm">
+              <div><span class="module-title">swarm</span><p class="module-sub muted">one key drives every bot</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="swarm"></button>
+            </div>
+            <div class="module" data-module="humanizer">
+              <div><span class="module-title">humanizer</span><p class="module-sub muted">jitter and organic timing</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="humanizer"></button>
+            </div>
+            <div class="module" data-module="adaptiveKey">
+              <div><span class="module-title">adaptiveKey</span><p class="module-sub muted">learn from reveals</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="adaptiveKey"></button>
+            </div>
+            <div class="module" data-module="autoRejoin">
+              <div><span class="module-title">autoRejoin</span><p class="module-sub muted">reconnect dropped sessions</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="autoRejoin"></button>
+            </div>
+            <div class="module" data-module="blindGuess">
+              <div><span class="module-title">blindGuess</span><p class="module-sub muted">guess when no key resolves</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="false" aria-label="blindGuess"></button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" id="settings-card" aria-label="settings">
+          <div class="card-head"><div><h2 class="card-title">bot behaviour</h2><p class="card-sub">defaults for new bots</p></div></div>
+          <div class="form-grid">
+            <label class="field"><span class="label">delay min · ms</span><input class="input" id="set-delay-min" type="number" min="0" max="10000" step="10" value="350" /></label>
+            <label class="field"><span class="label">delay max · ms</span><input class="input" id="set-delay-max" type="number" min="0" max="15000" step="10" value="1200" /></label>
+            <label class="field"><span class="label">accuracy · %</span><input class="input" id="set-accuracy" type="number" min="0" max="100" step="1" value="100" /></label>
+            <label class="field"><span class="label">join delay · ms</span><input class="input" id="set-join-delay" type="number" min="0" max="5000" step="10" value="120" /></label>
+            <label class="field">
+              <span class="label">default name style</span>
+              <select class="select" id="set-name-style">
+                <option value="ghost" selected>ghost</option>
+                <option value="agent">agent</option>
+                <option value="meme">meme</option>
+                <option value="clean">clean</option>
+                <option value="unicode">unicode</option>
+              </select>
+            </label>
+            <label class="field"><span class="label">max bots</span><input class="input" id="set-max-bots" type="number" min="1" max="500" step="1" value="100" /></label>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" id="set-save" type="button">save settings</button>
+          </div>
+        </section>
+
+        <section class="card" aria-label="quiz lookup">
+          <div class="card-head"><div><h2 class="card-title">quiz lookup <span class="muted mono" id="oracle-meta">optional</span></h2><p class="card-sub">pre-load a quiz by UUID or search — the live stream still fills the key on its own</p></div></div>
+          <div class="row">
+            <input class="input" id="quiz-search" type="search" placeholder="search quizzes by title" autocomplete="off" spellcheck="false" aria-label="search quizzes" />
+            <button class="btn btn-ghost btn-sm" id="quiz-search-btn" type="button">search</button>
+          </div>
+          <div class="results" id="quiz-results"></div>
+          <h3 class="adv-sub" id="oracle-title">no key yet</h3>
+          <p class="muted" id="oracle-empty">lock a game PIN and play — questions and answers arrive from the live stream and are listed here.</p>
+          <div class="questions" id="oracle-questions"></div>
+        </section>
+
+        <section class="card" aria-label="recon">
+          <div class="card-head"><div><h2 class="card-title">pin recon <span class="badge" id="recon-state">idle</span></h2><p class="card-sub">sweep a PIN range and list the live games</p></div></div>
+          <div class="form-grid">
+            <label class="field"><span class="label">start pin</span><input class="input mono" id="recon-start" type="text" inputmode="numeric" maxlength="8" value="1000000" autocomplete="off" /></label>
+            <label class="field"><span class="label">end pin</span><input class="input mono" id="recon-end" type="text" inputmode="numeric" maxlength="8" value="1000100" autocomplete="off" /></label>
+            <label class="field"><span class="label">concurrency</span><input class="input" id="recon-concurrency" type="number" min="1" max="64" step="1" value="8" /></label>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" id="recon-run" type="button">run sweep</button>
+            <button class="btn btn-danger btn-sm" id="recon-stop" type="button">stop</button>
+            <span class="muted mono">scanned <span id="recon-scanned">0</span> · found <span id="recon-found">0</span></span>
+          </div>
+          <div class="results" id="recon-list"></div>
+        </section>
+
+        <!-- owner: access keys (paid product) -->
+        <section class="card" id="licenses-card" aria-label="access keys">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">access keys <span class="badge" id="license-access-badge">license</span></h2>
+              <p class="card-sub">owner vault — mint a key and send it to a buyer. Each key opens exactly one account for the length of its plan.</p>
+            </div>
+            <span class="badge badge-count" id="license-stats">0 unused</span>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span class="label">plan</span>
+              <select class="select" id="license-plan">
+                <option value="day">day — 24 hours</option>
+                <option value="week">week — 7 days</option>
+                <option value="month" selected>month — 30 days</option>
+                <option value="lifetime">lifetime — never expires</option>
+              </select>
+            </label>
+            <label class="field"><span class="label">how many</span><input class="input" id="license-count" type="number" min="1" max="100" step="1" value="1" /></label>
+            <label class="field"><span class="label">note</span><input class="input" id="license-note" type="text" maxlength="80" placeholder="buyer / reseller" /></label>
+            <div class="field"><span class="label">&nbsp;</span><button class="btn btn-primary" id="license-mint" type="button">mint keys</button></div>
+          </div>
+          <div class="keys-out" id="license-keys" hidden></div>
+          <div class="lic-list" id="license-list"></div>
+          <p class="empty" id="license-empty">no keys minted yet — mint a batch above, then send one key per buyer.</p>
+        </section>
+
+        <section class="card" id="account-card" aria-label="account">
+          <div class="card-head"><div><h2 class="card-title">account</h2><p class="card-sub">profile, password, plan</p></div></div>
+          <p class="who-line"><strong id="account-name">—</strong> <span class="mono muted" id="account-username">@—</span> <span class="badge" id="account-role">operator</span> <span class="badge badge-count" id="account-plan">no plan</span></p>
+          <div class="form-grid">
+            <label class="field">
+              <span class="label">display name</span>
+              <div class="row">
+                <input class="input" id="account-display" type="text" maxlength="32" autocomplete="nickname" />
+                <button class="btn btn-ghost btn-sm" id="account-save" type="button">save</button>
+              </div>
+            </label>
+            <label class="field"><span class="label">current password</span><input class="input" id="account-current" type="password" maxlength="200" autocomplete="current-password" /></label>
+            <label class="field">
+              <span class="label">new password</span>
+              <div class="row">
+                <input class="input" id="account-new" type="password" maxlength="200" autocomplete="new-password" />
+                <button class="btn btn-ghost btn-sm" id="account-password-btn" type="button">change</button>
+              </div>
+            </label>
+          </div>
+          <div class="row">
+            <button class="btn btn-ghost btn-sm" id="account-logout" type="button">sign out</button>
+            <span class="muted" id="account-msg" role="status"></span>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- disguise overlay: filled by stealth.js -->
+  <div id="stealth" class="stealth" hidden></div>
+
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 class="card-title" id="modal-title">—</h2>
+        <button class="btn btn-ghost btn-sm" id="modal-close" type="button" aria-label="close dialog">×</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
