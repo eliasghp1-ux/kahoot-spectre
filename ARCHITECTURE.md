@@ -621,6 +621,7 @@ export class SpectreEngine {
   captureQuizIdentity(content)         // target.quizId / quizTitle from quiz-named keys only
   applyLivePreview(live)               // mirror live text/choices/correct onto question card while ready/idle/active
   maybeAnswerMainFromLive()            // late-key path for pendingMain
+  wakePendingAnswerers()               // key landed (quiz/replay/ghost feed): wake main + pending bots
 }
 ```
 
@@ -628,12 +629,38 @@ Flood auto-answer: `startFlood({ autoAnswer: true })` spawns the flood bots with
 `record.autoAnswer = true`, `record.mode = "key"` and `record.accuracy = 100`
 regardless of the global accuracy or the random-flood default. Those records
 are gated in `onBotQuestion` / `maybeAnswerBotFromLive` / `waitingForKey` by
-`record.autoAnswer`, so they wait for the live key when it trails
-`question_start`, always send the correct choice, and use the fast answer path
-(40–160 ms, no humanizer cap) so each correct answer takes the top speed band.
+`record.autoAnswer`, so they wait for the key when it trails `question_start`
+(`record.pendingBlock`, deadline from `timeRemaining` with the `timeAvailable`
+fallback for the `0` placeholder), always send the correct choice, and use the
+fast answer path (40–160 ms, no humanizer cap) so each correct answer takes the
+top speed band.
+
+Correct flags are reveal-only on the live wire, so a waiting bot cannot rely on
+a `questionRaw` packet to carry the key: `onBotQuestion` starts
+`discoverQuizForLive` itself and `attachBot` mirrors the main ready-phase lookup,
+so a flood with no main player joined still finds the quiz. Every key arrival
+(`adoptQuiz`, replay hydration, ghost feed learn) calls `wakePendingAnswerers()`
+= `maybeAnswerMainFromQuiz()` + `maybeAnswerPendingBots()`, which runs each
+pending bot through `maybeAnswerBotFromLive`. Bots also capture `gameApi` /
+`gameStart` identity like the main session so the ghost-answer feed works
+without a main player.
+
 State exposes `autoAnswer` on each bot; demo simulation bots with
 `autoAnswer` pick a correct choice on every question and score 920–1000.
 `startFlood` without the flag keeps the random blind-guess path.
+
+Key wake (v1.2.10): the live player channel carries correct flags only on
+reveal, so a bot that armed `record.pendingBlock` at `question_start` is woken
+by `wakePendingAnswerers()` (`maybeAnswerMainFromQuiz()` + `maybeAnswerPendingBots()`)
+from every key-arrival path — `adoptQuiz`, `adoptQuizById` replay hydration,
+`absorbGameAnswers` ghost-feed learning, `loadQuiz`, and `discoverQuizForLive`.
+Bot sessions mirror the main path's discovery: `attachBot` triggers
+`discoverQuizForLive` on `questionReady`, wires `gameApi` into `onMainGameApi`
+(ghost-answer feed without a main session), captures quiz identity on
+`gameStart`, and `onBotQuestion` triggers the active-phase lookup while
+waiting. `onBotQuestion` also treats a `timeRemaining: 0` placeholder as
+`timeAvailable`, matching `onMainQuestion`. Covered by
+`tests/flood.autoanswer.test.js` (quiz lands mid-block, bots-only discovery).
 
 Reaction spam: `startFlood({ reactionSpam: true })` (or `spawnBots`) sets
 `record.reactionSpam = true` and hands the record to `engine.reactionDirector`

@@ -172,11 +172,26 @@ immediately.
 **Path.**
 `POST /api/flood/start { count, nameMode?, nameStyle?, namePrefix?, names?, autoAnswer?, reactionSpam? }` →
 `startFlood` → `pool.spawn({ count, pin, joinDelayMs, style, concurrency: 6, jitterMs: 80 })`.
-With `autoAnswer: true` every flood bot is forced onto the live key path
-(`mode: "key"`, `accuracy: 100`, `record.autoAnswer: true`): it waits for the question key
-when it trails `question_start`, always answers the correct choice, and skips the humanizer
-delay cap (40–160 ms) so each correct answer lands in the top speed-score band. Without the
-flag flood bots stay on the random blind-guess path (`mode: "random"`).
+With `autoAnswer: true` every flood bot is forced onto the key path
+(`mode: "key"`, `accuracy: 100`, `record.autoAnswer: true`). At `question_start`
+it waits for the key (`record.pendingBlock`, deadline from `timeRemaining` with a
+`timeAvailable` fallback for the `0` placeholder) and kicks off
+`discoverQuizForLive` itself, so a flood with no main player joined still finds
+the quiz. Correct flags are reveal-only on the live wire, so every key arrival —
+`adoptQuiz`, replay hydration, the ghost feed — calls `wakePendingAnswerers()`
+(`maybeAnswerMainFromQuiz` + `maybeAnswerPendingBots`), which wakes each waiting
+bot through `maybeAnswerBotFromLive`. Bots always answer the correct choice and
+skip the humanizer delay cap (40–160 ms) so each correct answer lands in the top
+speed-score band. Without the flag flood bots stay on the random blind-guess path
+(`mode: "random"`).
+**Key wake (v1.2.10).** The live player channel sends correct flags only on reveal, so a bot
+waiting on the key arms `record.pendingBlock` and answers when the key actually lands:
+`adoptQuiz`, replay hydration, ghost-feed learning, and `discoverQuizForLive` all call
+`wakePendingAnswerers()` → `maybeAnswerMainFromQuiz()` + `maybeAnswerPendingBots()`.
+Bot sessions also trigger `discoverQuizForLive` themselves (on `questionReady` and from
+`onBotQuestion` while waiting), wire `gameApi` into the ghost-answer feed, and treat a
+`timeRemaining: 0` placeholder as `timeAvailable` — so flood + auto-answer answers with no
+main session joined and no `question` packet carrying flags.
 With `reactionSpam: true` every bot also gets `record.reactionSpam = true` and is
 attached to the shared `ReactionDirector` (`server/reactions.js`), which owns one
 40 ms timer and paces the whole fleet under Kahoot's 12.5 reactions/s budget:

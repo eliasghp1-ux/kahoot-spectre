@@ -496,7 +496,7 @@ export class SpectreEngine {
     if (!quiet) this.log("ok", `Answer key loaded: ${quiz.title} (${quiz.questionCount} questions)`);
     // Every adoption path — library search, game feed, late quiz identity — funnels here, so a
     // key that lands mid-block answers the active block immediately instead of sitting unused.
-    this.maybeAnswerMainFromQuiz();
+    this.wakePendingAnswerers();
     return quiz;
   }
 
@@ -512,7 +512,7 @@ export class SpectreEngine {
     if (this.quiz?.quizId === quizId) return this.quiz;
     if (this.quizFetchFailed.has(quizId)) {
       await this.hydrateReplay(quizId);
-      this.maybeAnswerMainFromQuiz();
+      this.wakePendingAnswerers();
       return null;
     }
     try {
@@ -526,7 +526,7 @@ export class SpectreEngine {
       const applied = await this.hydrateReplay(quizId);
       if (applied > 0) {
         this.noteReplayQuizId(quizId);
-        this.maybeAnswerMainFromQuiz();
+        this.wakePendingAnswerers();
       }
       return null;
     }
@@ -672,7 +672,7 @@ export class SpectreEngine {
    */
   async discoverQuizForLive(live, { phase = "active" } = {}) {
     if (this.quiz) {
-      this.maybeAnswerMainFromQuiz();
+      this.wakePendingAnswerers();
       return this.quiz;
     }
     // A content block (or a block whose choices have not arrived yet) has no fingerprint; it
@@ -682,7 +682,7 @@ export class SpectreEngine {
       for (const entry of this.quizCache.values()) {
         if (entry.fingerprints.has(fingerprint)) {
           this.adoptQuiz(entry.quiz);
-          this.maybeAnswerMainFromQuiz();
+          this.wakePendingAnswerers();
           return entry.quiz;
         }
       }
@@ -729,7 +729,7 @@ export class SpectreEngine {
     }
     attempt.settled = true;
     if (this.quiz) {
-      this.maybeAnswerMainFromQuiz();
+      this.wakePendingAnswerers();
       return this.quiz;
     }
     const liveTitleKey = normalizeQuestionText(live?.quizTitle || live?.title || "");
@@ -750,7 +750,7 @@ export class SpectreEngine {
       return null;
     }
     this.adoptQuiz(match);
-    this.maybeAnswerMainFromQuiz();
+    this.wakePendingAnswerers();
     return match;
   }
 
@@ -827,6 +827,17 @@ export class SpectreEngine {
   }
 
   /**
+   * A key landed from the quiz library, the replay store, or the ghost feed: wake every
+   * player still waiting on it — the main session and every flood/spawn bot that armed
+   * `pendingBlock` at `question_start`. The live wire carries correct flags only on reveal,
+   * so key arrival is the only event that can answer a waiting block.
+   */
+  wakePendingAnswerers() {
+    this.maybeAnswerMainFromQuiz();
+    this.maybeAnswerPendingBots();
+  }
+
+  /**
    * The recovery packet (id 17) carries the game's `gameApiId` on every state. Remember it,
    * fold in a quiz UUID when the snapshot names one (quiz-end state), and start the feed poll.
    *
@@ -895,12 +906,12 @@ export class SpectreEngine {
     if (kahootId && this.quiz?.quizId !== kahootId && !this.quizFetchFailed.has(kahootId)) {
       this.log("info", `Game feed named the quiz (${kahootId.slice(0, 8)}…) · fetching the key`);
       void this.adoptQuizById(kahootId).then((quiz) => {
-        if (quiz) this.maybeAnswerMainFromQuiz();
+        if (quiz) this.wakePendingAnswerers();
       });
     } else if (kahootId && this.quizFetchFailed.has(kahootId)) {
       // Public fetch already failed for this quiz: make sure persisted keys (if any) are seeded.
       void this.hydrateReplay(kahootId).then((applied) => {
-        if (applied > 0) this.maybeAnswerMainFromQuiz();
+        if (applied > 0) this.wakePendingAnswerers();
       });
     }
 
@@ -964,7 +975,7 @@ export class SpectreEngine {
       "info",
       `Ghost feed key · block ${block} · choice ${correct.map((index) => index + 1).join(", ")}`
     );
-    this.maybeAnswerMainFromQuiz();
+    this.wakePendingAnswerers();
   }
 
   /**
@@ -1886,13 +1897,13 @@ export class SpectreEngine {
             source: "learned",
           },
         });
-        this.maybeAnswerMainFromQuiz();
+        this.wakePendingAnswerers();
         return this.store.get().oracle;
       }
       throw error;
     }
     this.adoptQuiz(normalized, { quiet });
-    this.maybeAnswerMainFromQuiz();
+    this.wakePendingAnswerers();
     return this.store.get().oracle;
   }
 
@@ -2263,7 +2274,7 @@ export class SpectreEngine {
     if (payload === null && this.quiz) {
       // A key is already adopted but resolveKey missed at schedule time (the quiz landed
       // between packets): let the key map answer the now-active block.
-      this.maybeAnswerMainFromQuiz();
+      this.wakePendingAnswerers();
     } else if (
       payload === null &&
       liveMerged &&
@@ -2627,6 +2638,9 @@ export class SpectreEngine {
     session.on("questionReady", (content) => {
       const live = this.absorbLive(content);
       this.applyLivePreview(live);
+      if (live && !this.quiz && scorableQuestionType(live.type)) {
+        void this.discoverQuizForLive(live, { phase: "ready" });
+      }
     });
     session.on("questionRaw", (content) => {
       this.absorbLive(content);
@@ -2635,9 +2649,11 @@ export class SpectreEngine {
     session.on("questionStart", (content) => this.onBotQuestion(record, content));
     session.on("questionEnd", (content) => this.onBotQuestionEnd(record, content));
     session.on("gameStart", (content) => {
+      this.captureQuizIdentity(content);
       this.captureGameOptions(content);
       this.updateBot(record.id, { status: "live" });
     });
+    session.on("gameApi", (info) => this.onMainGameApi(info));
     session.on("close", () => {
       this.updateBot(record.id, { status: "dead" });
     });
@@ -2671,8 +2687,13 @@ export class SpectreEngine {
     const blockType = resolveBlockType(mergedLive?.type, content?.type, quizQuestion?.type);
     const declaredChoices = Number(content?.numberOfChoices ?? mergedLive?.numberOfChoices ?? 4);
     const numberOfChoices = clamp((mergedLive?.choices?.length || 0) || declaredChoices || 4, 2, 8);
+    const rawRemaining = Number(content?.timeRemaining);
+    const rawAvailable = Number(content?.timeAvailable ?? mergedLive?.timeAvailable ?? 20000);
+    const availableMs = Number.isFinite(rawAvailable) && rawAvailable > 0 ? rawAvailable : 20000;
+    // `timeRemaining: 0` is a placeholder on some START_QUESTION packets (same as the main
+    // path): fall back to the question's full time so the pending deadline isn't 1s.
     const timeRemaining = clamp(
-      Number(content?.timeRemaining ?? content?.timeAvailable ?? mergedLive?.timeAvailable ?? 20000),
+      Number.isFinite(rawRemaining) && rawRemaining > 0 ? rawRemaining : availableMs,
       1000,
       120000
     );
@@ -2707,6 +2728,11 @@ export class SpectreEngine {
         blockType,
         deadline: Date.now() + timeRemaining,
       };
+      // The live wire never carries correct flags before reveal, so a bot waiting on the key
+      // starts the quiz lookup itself — a flood with no main session joined still finds its key.
+      if (!this.quiz && mergedLive && scorableQuestionType(blockType)) {
+        void this.discoverQuizForLive(mergedLive, { phase: "active" });
+      }
       return;
     }
 
@@ -2734,14 +2760,13 @@ export class SpectreEngine {
     const { modules } = this.store.get();
     if (!modules.autoAnswer && !modules.flooder && !record.autoAnswer) return;
     const live = this.liveSnapshot(pending.blockIndex, pending.questionIndex);
-    if (!live) return;
     const quizQuestion = this.quizQuestionFor(pending.questionIndex, pending.blockIndex);
-    const blockType = resolveBlockType(live.type, pending.blockType, quizQuestion?.type);
+    const blockType = resolveBlockType(live?.type, pending.blockType, quizQuestion?.type);
     if (!isAnswerableBlockType(blockType)) {
       record.pendingBlock = null;
       return;
     }
-    const numberOfChoices = clamp(live.choices?.length || pending.numberOfChoices || 4, 2, 8);
+    const numberOfChoices = clamp(live?.choices?.length || pending.numberOfChoices || 4, 2, 8);
     const key = this.resolveKey({
       live,
       blockIndex: pending.blockIndex,
@@ -2771,6 +2796,17 @@ export class SpectreEngine {
       quizQuestion,
       payload,
     });
+  }
+
+  /**
+   * Wake every bot still waiting on a key. Called when a key lands mid-block (quiz adopted,
+   * replay hydrated, ghost feed learned) — `questionRaw` alone never carries correct flags.
+   */
+  maybeAnswerPendingBots() {
+    for (const record of this.pool.bots) {
+      if (!record?.pendingBlock) continue;
+      this.maybeAnswerBotFromLive(record);
+    }
   }
 
   answerBotForBlock(
