@@ -169,14 +169,20 @@ test("password change revokes old sessions and old credentials", async () => {
   }
 });
 
-test("a corrupt account file is moved aside instead of bricking boot", async () => {
+test("a corrupt account file is moved aside instead of bricking boot, and sign-ups stay closed", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "spectre-auth-"));
   try {
     await writeFile(path.join(dir, "users.json"), "{ not json", "utf8");
     const warnings = [];
     const store = new AuthStore({ dir, log: (level, message) => warnings.push(`${level}:${message}`) });
     await store.load();
-    assert.equal(store.hasUsers(), false);
+    // Fail closed: a store that could not be read is not a fresh install.
+    assert.equal(store.degraded, true);
+    assert.equal(store.hasUsers(), true);
+    await assert.rejects(
+      () => store.register({ username: "intruder", password: "long enough password" }),
+      (error) => error instanceof AuthError && error.status === 503 && error.code === "STORE_DEGRADED",
+    );
     assert.ok(warnings.some((line) => line.startsWith("err:")));
   } finally {
     await rm(dir, { recursive: true, force: true });

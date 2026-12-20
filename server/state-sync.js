@@ -107,6 +107,20 @@ export function createStateSync({ env = process.env, dir, log = () => {}, fetchI
           try {
             const remote = await getRemote(name);
             if (remote && remote.text === text) return false;
+            // Never mirror a users.json shrink to zero accounts: that is the signature of a
+            // failed local read, not a real edit, and it would destroy the only surviving copy.
+            if (name === "users.json" && remote) {
+              try {
+                const before = JSON.parse(remote.text);
+                const after = JSON.parse(text);
+                if (Array.isArray(before?.users) && before.users.length > 0 && (!Array.isArray(after?.users) || after.users.length === 0)) {
+                  log("warn", `state-sync: refusing to overwrite ${name} in ${repo} with an empty account list`);
+                  return false;
+                }
+              } catch {
+                /* a local parse failure is handled by the caller; fall through to the normal push */
+              }
+            }
             const res = await putRemote(name, text, remote?.sha);
             if (res.ok) {
               log("info", `state-sync: pushed ${name} to ${repo}`);

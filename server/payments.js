@@ -10,8 +10,11 @@
 //      key is returned once to whoever holds the unguessable order id (`ord_<24 hex>`).
 //
 // The order id is the bearer secret for the key — 96 bits of randomness, never listed publicly.
-// A txid can only settle one order; an explicit txid tolerates up to 3% underpayment (exchange
-// withdrawal fees) and up to 50% overpayment.
+// A txid can only settle one order. A transfer matching the order's exact unique amount always
+// settles it; an explicit txid also tolerates a 3% withdrawal-fee shortfall / 50% overpay, but
+// only when the transfer does not match any other open order's unique amount (so a watcher
+// cannot claim a victim's payment on a different order). Explicit txids must also have been
+// mined between order creation and order expiry (+15 min confirmation grace).
 
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "node:fs";
@@ -94,16 +97,36 @@ export function formatAmount(units, spec) {
   return frac ? `${whole}.${frac}` : whole;
 }
 
-/** 1..offsetSteps, avoiding any pending order on the same coin within ±3 steps. */
-function pickOffset(orderList, coin, offsetSteps, baseUnits, stepUnits) {
+/**
+ * Pick an offset in 1..offsetSteps that keeps the order's ±1-step acceptance window
+ * disjoint from every other live pending order on the same coin. Offsets are at least
+ * 3 steps apart (a candidate is blocked when any live order sits within ±2 steps).
+ * Returns null when the offset space is full — the caller refuses the order instead of
+ * issuing a duplicate amount that two buyers could pay identically.
+ */
+function pickOffset(orderList, coin, offsetSteps, baseUnits, stepUnits, nowMs) {
+  // An expired order can still settle inside EXPIRY_GRACE_MS (see settleOrder), so its
+  // amount stays reserved for that window: reusing it earlier would let the stale order
+  // claim a fresh buyer's transfer.
+  const graceMs = 15 * 60 * 1000;
   const used = new Set(
     orderList
-      .filter((entry) => entry.status === "pending" && entry.coin === coin)
+      .filter((entry) => {
+        if (entry.coin !== coin) return false;
+        if (entry.status === "pending") {
+          return !(Number.isFinite(Date.parse(entry.expiresAt)) && Date.parse(entry.expiresAt) <= nowMs);
+        }
+        if (entry.status === "expired") {
+          const expiresAt = Date.parse(entry.expiresAt);
+          return Number.isFinite(expiresAt) && expiresAt + graceMs > nowMs;
+        }
+        return false;
+      })
       .map((entry) => BigInt(entry.units)),
   );
   const collides = (offset) => {
     const units = baseUnits + BigInt(offset) * stepUnits;
-    for (let delta = -3; delta <= 3; delta += 1) {
+    for (let delta = -2; delta <= 2; delta += 1) {
       if (used.has(units + BigInt(delta) * stepUnits)) return true;
     }
     return false;
@@ -115,7 +138,7 @@ function pickOffset(orderList, coin, offsetSteps, baseUnits, stepUnits) {
   for (let offset = 1; offset <= offsetSteps; offset += 1) {
     if (!collides(offset)) return offset;
   }
-  return 1;
+  return null;
 }
 
 const TXID_PATTERNS = {
@@ -134,19 +157,33 @@ export function normalizeTxid(coin, value) {
 }
 
 /**
- * True when `received` (base units) settles `order`. Explicit txids allow a 3% shortfall
- * (exchange withdrawal fee) and 50% overpay; auto-matched txs must land within ±1 offset step.
+ * True when `received` (base units) settles `order`.
+ *  - The order's own unique amount (within ±1 offset step) always settles it.
+ *  - Explicit txids additionally tolerate a 3% shortfall (exchange withdrawal fee) and 50%
+ *    overpay — but only when `rivals` (other non-paid orders on the same coin) shows the
+ *    transfer is not some other order's exact payment. Without that guard an attacker
+ *    watching the public wallet could claim a victim's transaction on their own order.
+ *  - Auto-matched txs must land within ±1 offset step, so two live orders never collide.
+ * @param {any} order
+ * @param {bigint} received
+ * @param {boolean} explicitTxid
+ * @param {Array<{units: string|bigint, stepUnits?: string|bigint}>|null} [rivals]
  */
-export function isAcceptablePayment(order, received, explicitTxid) {
+export function isAcceptablePayment(order, received, explicitTxid, rivals = null) {
   const expected = BigInt(order.units);
   const base = BigInt(order.baseUnits || order.units);
-  if (explicitTxid) {
-    return received >= (base * 97n) / 100n && received <= (base * 150n) / 100n;
-  }
-  // ±1 step around the exact unique amount; pending offsets are kept ≥ 4 steps apart,
-  // so two live orders can never claim the same transfer.
   const step = order.stepUnits ? BigInt(order.stepUnits) : 1n;
-  return received >= expected - step && received <= expected + step;
+  if (received >= expected - step && received <= expected + step) return true;
+  if (!explicitTxid) return false;
+  if (received < (base * 97n) / 100n || received > (base * 150n) / 100n) return false;
+  if (Array.isArray(rivals)) {
+    for (const rival of rivals) {
+      const rivalUnits = BigInt(rival.units);
+      const rivalStep = rival.stepUnits ? BigInt(rival.stepUnits) : step;
+      if (received >= rivalUnits - rivalStep && received <= rivalUnits + rivalStep) return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -339,11 +376,17 @@ export function createPayments({
 
   async function createOrder({ plan: planRaw, coin: coinRaw } = {}) {
     if (!enabled) throw new PaymentError(503, "crypto checkout is not enabled on this instance", "PAY_DISABLED");
-    const plan = String(planRaw || "").trim().toLowerCase();
-    if (!PLAN_PRICES_EUR[plan]) throw new PaymentError(400, "unknown plan — use day, week, month or lifetime", "INVALID_PLAN");
-    const coin = String(coinRaw || "").trim().toUpperCase();
+    const plan = String(planRaw ?? "").trim().toLowerCase();
+    // Own-property checks only: bracket lookup on a plain object resolves "__proto__",
+    // "constructor" and friends to inherited values and slips past a truthiness guard.
+    if (!Object.hasOwn(PLAN_PRICES_EUR, plan)) {
+      throw new PaymentError(400, "unknown plan — use day, week, month or lifetime", "INVALID_PLAN");
+    }
+    const coin = String(coinRaw ?? "").trim().toUpperCase();
+    if (!Object.hasOwn(PAY_COINS, coin) || !Object.hasOwn(wallets, coin) || !wallets[coin]) {
+      throw new PaymentError(400, "unsupported coin — use BTC, ETH, LTC or SOL", "INVALID_COIN");
+    }
     const spec = PAY_COINS[coin];
-    if (!spec || !wallets[coin]) throw new PaymentError(400, "unsupported coin — use BTC, ETH, LTC or SOL", "INVALID_COIN");
 
     const rates = await getRates();
     const rate = rates[coin];
@@ -353,7 +396,14 @@ export function createPayments({
     const stepUnits = 10n ** BigInt(spec.decimals - spec.stepDecimals);
     const baseSteps = BigInt(Math.max(1, Math.round((eur / rate) * 10 ** spec.stepDecimals)));
     const baseUnits = baseSteps * stepUnits;
-    const offset = pickOffset(orders, coin, spec.offsetSteps, baseUnits, stepUnits);
+    const offset = pickOffset(orders, coin, spec.offsetSteps, baseUnits, stepUnits, now());
+    if (offset === null) {
+      throw new PaymentError(
+        503,
+        `too many open ${coin} orders right now — try again in a few minutes`,
+        "ORDER_CAPACITY",
+      );
+    }
     const units = baseUnits + BigInt(offset) * stepUnits;
 
     const createdAt = now();
@@ -408,21 +458,26 @@ export function createPayments({
     return total;
   }
 
-  async function esploraVerify(order, txid, api) {
+  async function esploraVerify(order, txid, api, rivals) {
     if (txid) {
       const tx = await fetchJson(`${api}/tx/${txid}`);
       if (!tx || tx.txid?.toLowerCase() !== txid.toLowerCase()) return null;
       // Wait for the first confirmation: an unconfirmed BTC/LTC tx can still be replaced.
       if (tx.status?.confirmed !== true) return null;
       const received = sumEsploraVout(tx, order.address);
-      return received > 0n && isAcceptablePayment(order, received, true) ? { txid: tx.txid, received } : null;
+      const blockTime = Number(tx.status.block_time);
+      return received > 0n && isAcceptablePayment(order, received, true, rivals)
+        ? { txid: tx.txid, received, txTime: Number.isFinite(blockTime) ? blockTime * 1000 : null }
+        : null;
     }
     const txs = await fetchJson(`${api}/address/${order.address}/txs`);
     if (!Array.isArray(txs)) return null;
     const createdSec = Math.floor(Date.parse(order.createdAt) / 1000) - 600;
+    const deadlineSec = Math.floor((Date.parse(order.expiresAt) + EXPIRY_GRACE_MS) / 1000);
     for (const tx of txs) {
       if (tx?.status?.confirmed !== true) continue;
       if (Number(tx.status.block_time) < createdSec) continue;
+      if (Number(tx.status.block_time) > deadlineSec) continue;
       const received = sumEsploraVout(tx, order.address);
       if (received > 0n && isAcceptablePayment(order, received, false)) return { txid: tx.txid, received };
     }
@@ -451,7 +506,7 @@ export function createPayments({
     return jsonRpc(chainApis.ethRpc, "ethereum", method, params);
   }
 
-  async function ethVerify(order, txid) {
+  async function ethVerify(order, txid, rivals) {
     const address = order.address.toLowerCase();
     if (txid) {
       // Direct RPC: the tx must target the operator wallet and its receipt must be status 0x1.
@@ -460,16 +515,27 @@ export function createPayments({
       const receipt = await ethRpc("eth_getTransactionReceipt", [txid]);
       if (!receipt || receipt.status !== "0x1") return null;
       const received = BigInt(tx.value || "0x0");
-      return received > 0n && isAcceptablePayment(order, received, true) ? { txid: tx.hash || txid, received } : null;
+      if (received <= 0n || !isAcceptablePayment(order, received, true, rivals)) return null;
+      // Confirmation time comes from the block header, so a replayed old tx cannot settle a new order.
+      const blockNumber = receipt.blockNumber || tx.blockNumber;
+      let txTime = null;
+      if (blockNumber) {
+        const block = await ethRpc("eth_getBlockByNumber", [blockNumber, false]);
+        const seconds = Number(block?.timestamp);
+        if (Number.isFinite(seconds) && seconds > 0) txTime = seconds * 1000;
+      }
+      return { txid: tx.hash || txid, received, txTime };
     }
     // Auto-match: Ethplorer's free index lists recent inbound transactions for the address.
     const items = await fetchJson(`${chainApis.ethIndexer}/getAddressTransactions/${order.address}?apiKey=freekey`);
     if (!Array.isArray(items)) return null;
     const createdSec = Math.floor(Date.parse(order.createdAt) / 1000) - 600;
+    const deadlineSec = Math.floor((Date.parse(order.expiresAt) + EXPIRY_GRACE_MS) / 1000);
     for (const tx of items) {
       if (tx?.success === false) continue;
       if (String(tx?.to || "").toLowerCase() !== address) continue;
       if (tx?.timestamp && Number(tx.timestamp) < createdSec) continue;
+      if (tx?.timestamp && Number(tx.timestamp) > deadlineSec) continue;
       const received = BigInt(tx.rawValue || "0");
       if (received > 0n && isAcceptablePayment(order, received, false)) return { txid: tx.hash, received };
     }
@@ -486,20 +552,24 @@ export function createPayments({
     return BigInt(post) - BigInt(pre);
   }
 
-  async function solVerify(order, txid) {
+  async function solVerify(order, txid, rivals) {
     if (txid) {
       const tx = await solRpc("getTransaction", [txid, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 }]);
       if (!tx || tx.meta?.err) return null;
       const received = solDelta(tx, order.address);
-      return received > 0n && isAcceptablePayment(order, received, true) ? { txid, received } : null;
+      if (received <= 0n || !isAcceptablePayment(order, received, true, rivals)) return null;
+      const seconds = Number(tx.blockTime);
+      return { txid, received, txTime: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null };
     }
     const signatures = await solRpc("getSignaturesForAddress", [order.address, { limit: 25 }]);
     if (!Array.isArray(signatures)) return null;
     const createdSec = Math.floor(Date.parse(order.createdAt) / 1000) - 600;
+    const deadlineSec = Math.floor((Date.parse(order.expiresAt) + EXPIRY_GRACE_MS) / 1000);
     let calls = 0;
     for (const entry of signatures) {
       if (entry?.err) continue;
       if (entry?.blockTime && entry.blockTime < createdSec) break;
+      if (entry?.blockTime && entry.blockTime > deadlineSec) continue;
       if (calls >= 8) break;
       calls += 1;
       const tx = await solRpc("getTransaction", [entry.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 }]);
@@ -558,11 +628,11 @@ export function createPayments({
     return results;
   }
 
-  async function verifyChain(order, txid) {
-    if (order.coin === "BTC") return esploraVerify(order, txid, chainApis.btcApi);
-    if (order.coin === "LTC") return esploraVerify(order, txid, chainApis.ltcApi);
-    if (order.coin === "ETH") return ethVerify(order, txid);
-    if (order.coin === "SOL") return solVerify(order, txid);
+  async function verifyChain(order, txid, rivals) {
+    if (order.coin === "BTC") return esploraVerify(order, txid, chainApis.btcApi, rivals);
+    if (order.coin === "LTC") return esploraVerify(order, txid, chainApis.ltcApi, rivals);
+    if (order.coin === "ETH") return ethVerify(order, txid, rivals);
+    if (order.coin === "SOL") return solVerify(order, txid, rivals);
     return null;
   }
 
@@ -570,6 +640,12 @@ export function createPayments({
 
   /** Single-flight settle: two concurrent polls for the same order mint exactly one key. */
   const settling = new Map();
+  /** Txids currently mid-mint (coin:txid → order id) so two orders cannot claim one tx at once. */
+  const claimedTx = new Map();
+  /** A transfer mined this long after the order expired still counts (confirmation lag). */
+  const EXPIRY_GRACE_MS = 15 * 60 * 1000;
+  /** Tolerated clock skew between the order host and chain block timestamps. */
+  const CLOCK_SKEW_MS = 10 * 60 * 1000;
 
   async function checkOrder(id, { txid: txidRaw } = {}) {
     const key = String(id || "");
@@ -591,10 +667,12 @@ export function createPayments({
       if (!txid) throw new PaymentError(400, `that does not look like a ${order.coin} transaction id`, "INVALID_TXID");
     }
 
-    const expired = order.status === "pending" && now() > Date.parse(order.expiresAt);
+    const expired = (order.status === "pending" || order.status === "expired") && now() > Date.parse(order.expiresAt);
     if (expired && !explicit) {
-      order.status = "expired";
-      await save();
+      if (order.status !== "expired") {
+        order.status = "expired";
+        await save();
+      }
       return view(order);
     }
 
@@ -604,9 +682,15 @@ export function createPayments({
     }
     lastCheck.set(order.id, now());
 
+    // Other unpaid orders on this coin: an explicit txid that matches one of their unique
+    // amounts belongs to them, not to this order (blocks payment hijacking).
+    const rivals = explicit
+      ? orders.filter((entry) => entry.id !== order.id && entry.coin === order.coin && entry.status !== "paid")
+      : null;
+
     let found = null;
     try {
-      found = await verifyChain(order, txid);
+      found = await verifyChain(order, txid, rivals);
     } catch (error) {
       log("warn", `payments: ${order.coin} check for ${order.id.slice(4, 12)}… failed — ${error.message}`);
       if (explicit) throw new PaymentError(502, `could not reach the ${order.coin} network — try again in a moment`, "CHAIN_UNAVAILABLE");
@@ -620,19 +704,50 @@ export function createPayments({
       return view(order);
     }
 
+    if (explicit) {
+      // A txid claim must prove the transfer happened for this order: mined after the order
+      // was created (blocks replaying old transactions) and no later than expiry + grace
+      // (blocks settling a stale quote with a payment made long after it expired).
+      const txTime = Number(found.txTime);
+      if (!Number.isFinite(txTime) || txTime <= 0) {
+        throw new PaymentError(409, "could not verify when that transaction was confirmed — try again in a moment", "TX_TIME_UNKNOWN");
+      }
+      const createdMs = Date.parse(order.createdAt);
+      const expiresMs = Date.parse(order.expiresAt);
+      if (txTime < createdMs - CLOCK_SKEW_MS) {
+        throw new PaymentError(409, "that transaction predates this order", "TX_TOO_OLD");
+      }
+      if (txTime > expiresMs + EXPIRY_GRACE_MS) {
+        if (order.status === "pending") {
+          order.status = "expired";
+          await save();
+        }
+        throw new PaymentError(409, "that payment arrived after the order expired — open a new order", "ORDER_EXPIRED");
+      }
+    }
+
+    const txKey = `${order.coin}:${found.txid}`;
     const consumed = orders.some(
       (entry) => entry.id !== order.id && entry.status === "paid" && entry.coin === order.coin && entry.txid === found.txid,
     );
-    if (consumed) throw new PaymentError(409, "that transaction was already used for another order", "TX_ALREADY_USED");
-
-    const minted = await licenses.create({ count: 1, plan: order.plan, note: `crypto ${order.coin} ${order.id.slice(4, 12)}` });
-    order.status = "paid";
-    order.txid = found.txid;
-    order.paidAt = new Date(now()).toISOString();
-    order.licenseKey = minted.keys[0];
-    order.licensePrefix = minted.records[0].prefix;
-    await save();
-    log("ok", `payments: order ${order.id.slice(4, 12)}… paid — ${order.amount} ${order.coin} · key ${order.licensePrefix}… minted`);
+    if (consumed || claimedTx.has(txKey)) {
+      throw new PaymentError(409, "that transaction was already used for another order", "TX_ALREADY_USED");
+    }
+    // Reserve synchronously before the first await: a concurrent check on another order
+    // holding the same txid hits claimedTx and cannot double-mint.
+    claimedTx.set(txKey, order.id);
+    try {
+      const minted = await licenses.create({ count: 1, plan: order.plan, note: `crypto ${order.coin} ${order.id.slice(4, 12)}` });
+      order.status = "paid";
+      order.txid = found.txid;
+      order.paidAt = new Date(now()).toISOString();
+      order.licenseKey = minted.keys[0];
+      order.licensePrefix = minted.records[0].prefix;
+      await save();
+      log("ok", `payments: order ${order.id.slice(4, 12)}… paid — ${order.amount} ${order.coin} · key ${order.licensePrefix}… minted`);
+    } finally {
+      if (claimedTx.get(txKey) === order.id) claimedTx.delete(txKey);
+    }
     return view(order);
   }
 

@@ -164,6 +164,7 @@ export function createAuthRouter({ auth, disabled = false, signups = "closed", l
         }
       } catch (error) {
         if (reservation) licenses.releaseReservation(reservation);
+        if (created) await auth.removeUser(created.user.id).catch(() => {});
         throw error;
       }
       setSessionCookie(req, res, created.session);
@@ -222,6 +223,42 @@ export function createAuthRouter({ auth, disabled = false, signups = "closed", l
         displayName: body.displayName,
         tutorialSeen: body.tutorialSeen,
       });
+      res.status(200).json({ ok: true, data: { user: updated } });
+    }),
+  );
+
+  router.post(
+    "/redeem",
+    wrap(async (req, res) => {
+      if (disabled) throw new AuthError(409, "auth is disabled on this instance", "AUTH_DISABLED");
+      const user = requireUser(req, res, auth);
+      if (!user) return;
+      if (!licenses) throw new AuthError(409, "license redemption is not enabled on this instance", "LICENSES_DISABLED");
+      const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+      const key = typeof body.licenseKey === "string" ? body.licenseKey.trim() : "";
+      if (!key) throw new AuthError(400, "licenseKey is required", "LICENSE_REQUIRED");
+      const reservation = licenses.reserve(key);
+      let entitlement;
+      try {
+        entitlement = await licenses.commitReservation(reservation, { userId: user.id, username: user.username });
+      } catch (error) {
+        licenses.releaseReservation(reservation);
+        throw error;
+      }
+      // Renewal on an existing account: never shorten a still-active entitlement.
+      const previous = user.license;
+      if (previous && !previous.revoked) {
+        if (previous.expiresAt === null) {
+          entitlement = { ...entitlement, expiresAt: null, days: null };
+        } else if (
+          typeof previous.expiresAt === "string" &&
+          entitlement.expiresAt &&
+          Date.parse(previous.expiresAt) > Date.parse(entitlement.expiresAt)
+        ) {
+          entitlement = { ...entitlement, expiresAt: previous.expiresAt };
+        }
+      }
+      const updated = await auth.setLicense(user.id, { ...entitlement, keyPrefix: reservation.keyPrefix });
       res.status(200).json({ ok: true, data: { user: updated } });
     }),
   );

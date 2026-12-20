@@ -178,17 +178,25 @@ test("ETH explicit txid: settles with a 3% shortfall, rejects a wrong recipient,
   const wallet = DEFAULT_WALLETS.ETH.toLowerCase();
   let txBody = null;
   let receipt = null;
+  const blockTime = Math.floor(Date.now() / 1000);
   const fetchImpl = async (url, init = {}) => {
     if (String(url).includes("coingecko.com")) return { ok: true, status: 200, json: async () => RATES };
     const request = JSON.parse(String(init.body));
-    const result = request.method === "eth_getTransactionByHash" ? txBody : request.method === "eth_getTransactionReceipt" ? receipt : null;
+    const result =
+      request.method === "eth_getTransactionByHash"
+        ? txBody
+        : request.method === "eth_getTransactionReceipt"
+          ? receipt
+          : request.method === "eth_getBlockByNumber"
+            ? { number: request.params[0], timestamp: "0x" + blockTime.toString(16) }
+            : null;
     return { ok: true, status: 200, json: async () => ({ jsonrpc: "2.0", id: 1, result }) };
   };
   await withPayments({ fetchImpl }, async ({ payments }) => {
     const order = await payments.createOrder({ plan: "day", coin: "ETH" });
     // 3 EUR at 3000 EUR/ETH = 0.001 ETH = 1e15 wei; 98% of base clears the 97% floor.
-    txBody = { hash: txid, to: wallet, value: "0x" + (980000000000000n).toString(16) };
-    receipt = { status: "0x1" };
+    txBody = { hash: txid, to: wallet, value: "0x" + (980000000000000n).toString(16), blockNumber: "0x100" };
+    receipt = { status: "0x1", blockNumber: "0x100" };
     const paid = await payments.checkOrder(order.id, { txid });
     assert.equal(paid.status, "paid");
     assert.equal(paid.txid, txid);
@@ -199,13 +207,13 @@ test("ETH explicit txid: settles with a 3% shortfall, rejects a wrong recipient,
 
     // A reverted tx never settles, even when the recipient and amount are right.
     const reverted = await payments.createOrder({ plan: "day", coin: "ETH" });
-    receipt = { status: "0x0" };
+    receipt = { status: "0x0", blockNumber: "0x100" };
     const failed = await payments.checkOrder(reverted.id, { txid });
     assert.equal(failed.status, "pending", "reverted tx does not settle");
-    receipt = { status: "0x1" };
+    receipt = { status: "0x1", blockNumber: "0x100" };
 
     // A tx to another address does not settle.
-    txBody = { hash: "0x" + "34".repeat(32), to: "0x" + "00".repeat(20), value: "0x" + (1000000000000000n).toString(16) };
+    txBody = { hash: "0x" + "34".repeat(32), to: "0x" + "00".repeat(20), value: "0x" + (1000000000000000n).toString(16), blockNumber: "0x100" };
     const stranger = await payments.createOrder({ plan: "day", coin: "ETH" });
     const still = await payments.checkOrder(stranger.id, { txid: txBody.hash });
     assert.equal(still.status, "pending", "tx to another address does not settle");
@@ -271,18 +279,22 @@ test("SOL auto-match reads the pre/post balance delta for the operator wallet", 
   });
 });
 
-test("expired orders stop auto-matching but a valid txid still settles them", async () => {
+test("expired orders stop auto-matching but a txid confirmed inside the window still settles them", async () => {
   let clock = Date.parse("2026-12-20T12:00:00Z");
   const txid = "0x" + "56".repeat(32);
+  // The transfer was mined 30s after the order was created (well inside its 60s TTL).
+  const minedAt = Math.floor((clock + 30_000) / 1000);
   const fetchImpl = async (url, init = {}) => {
     if (String(url).includes("coingecko.com")) return { ok: true, status: 200, json: async () => RATES };
     const request = JSON.parse(String(init.body));
     const result =
       request.method === "eth_getTransactionByHash"
-        ? { hash: txid, to: DEFAULT_WALLETS.ETH.toLowerCase(), value: "0x" + (1000000000000000n).toString(16) }
+        ? { hash: txid, to: DEFAULT_WALLETS.ETH.toLowerCase(), value: "0x" + (1000000000000000n).toString(16), blockNumber: "0x10" }
         : request.method === "eth_getTransactionReceipt"
-          ? { status: "0x1" }
-          : null;
+          ? { status: "0x1", blockNumber: "0x10" }
+          : request.method === "eth_getBlockByNumber"
+            ? { number: "0x10", timestamp: "0x" + minedAt.toString(16) }
+            : null;
     return { ok: true, status: 200, json: async () => ({ jsonrpc: "2.0", id: 1, result }) };
   };
   await withPayments(
@@ -293,7 +305,7 @@ test("expired orders stop auto-matching but a valid txid still settles them", as
       const stale = await payments.checkOrder(order.id);
       assert.equal(stale.status, "expired");
       const late = await payments.checkOrder(order.id, { txid });
-      assert.equal(late.status, "paid", "a late transfer with a txid still mints the key");
+      assert.equal(late.status, "paid", "a transfer confirmed before expiry still mints the key");
       assert.equal(payments.stats().paid, 1);
       assert.equal(payments.list().length, 1);
     },

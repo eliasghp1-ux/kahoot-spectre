@@ -13,18 +13,23 @@ const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
  * @returns {string}
  */
 export function clientIp(req) {
-  return String(req.ip || req.socket?.remoteAddress || "unknown");
+  const raw = String(req.ip || req.socket?.remoteAddress || "unknown").replace(/^::ffff:/, "");
+  return raw.slice(0, 64);
 }
 
 /**
  * True when the request arrived over TLS, directly or through a trusted local proxy.
+ * Proxies append their hop to X-Forwarded-Proto ("http, https"), so any `https` token
+ * counts: a client-supplied leading "http" cannot strip the Secure flag from a request
+ * that was TLS-terminated at the edge.
  * @param {import("express").Request} req
  * @returns {boolean}
  */
 export function isSecureRequest(req) {
   if (req.secure) return true;
-  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-  return proto === "https";
+  const header = req.headers["x-forwarded-proto"];
+  if (typeof header !== "string") return false;
+  return header.split(",").some((value) => value.trim().toLowerCase() === "https");
 }
 
 /**
@@ -86,7 +91,17 @@ export function isAllowedOrigin(origin, hostHeader) {
   const host = String(hostHeader || "").toLowerCase();
   if (!host) return false;
   const sameHost = parsed.host.toLowerCase() === host;
-  const loopback = LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase()) && LOOPBACK_HOSTS.has(host.split(":")[0].toLowerCase());
+  const originHost = parsed.hostname.toLowerCase();
+  const hostName = host.split(":")[0].toLowerCase();
+  // Loopback aliases (localhost vs 127.0.0.1) are the same origin only on the same port:
+  // any page on any local port is a different origin and must not pass the guard.
+  const originPort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+  const hostPort = host.includes(":") ? host.slice(host.lastIndexOf(":") + 1) : parsed.protocol === "https:" ? "443" : "80";
+  const loopback =
+    LOOPBACK_HOSTS.has(originHost) &&
+    LOOPBACK_HOSTS.has(hostName) &&
+    originPort === hostPort &&
+    (parsed.protocol === "https:" || parsed.protocol === "http:");
   return sameHost || loopback;
 }
 
@@ -192,6 +207,12 @@ export function createRateLimiter({ windowMs = 60_000, max = 240, name = "api", 
     if (buckets.size > 4096) {
       for (const [candidate, entry] of buckets) {
         if (entry.resetAt <= now) buckets.delete(candidate);
+      }
+      if (buckets.size > 4096) {
+        const oldest = [...buckets.entries()]
+          .sort((left, right) => left[1].resetAt - right[1].resetAt)
+          .slice(0, buckets.size - 4096);
+        for (const [candidate] of oldest) buckets.delete(candidate);
       }
     }
     next();

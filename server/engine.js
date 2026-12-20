@@ -3002,8 +3002,15 @@ export class SpectreEngine {
     this.stopScan();
     const from = Number(start);
     const to = Number(end);
-    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from) {
+    const MAX_PIN = 99_999_999;
+    const MAX_SCAN_RANGE = 100_000;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > MAX_PIN) {
       const error = new Error("Invalid PIN range");
+      error.code = "INVALID_RANGE";
+      throw error;
+    }
+    if (to - from + 1 > MAX_SCAN_RANGE) {
+      const error = new Error(`PIN range must cover at most ${MAX_SCAN_RANGE} values — scan it in slices`);
       error.code = "INVALID_RANGE";
       throw error;
     }

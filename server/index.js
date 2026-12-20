@@ -32,7 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DASHBOARD = path.join(ROOT, "dashboard");
 const DATA = resolveDataDir(ROOT);
-const VERSION = "1.2.2";
+const VERSION = "1.2.3";
 
 const argv = process.argv.slice(2);
 const demoMode = argv.includes("--demo");
@@ -110,9 +110,18 @@ app.set("trust proxy", trustProxy);
 
 app.use(securityHeaders());
 app.use(createRateLimiter({ windowMs: 60 * 1000, max: 1500, name: "global", message: "too many requests — slow down" }));
+// Header-only guards run before the body parser so a cross-site request is rejected
+// before its payload is buffered and parsed.
+app.use(requireSameOrigin());
 app.use(express.json({ limit: "256kb", strict: true }));
 app.use(requireJsonBody());
-app.use(requireSameOrigin());
+// Per-user API JSON must never be stored by an intermediary cache.
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Vary", "Cookie");
+  next();
+});
 
 const authLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -198,9 +207,13 @@ app.use((req, res) => {
 });
 
 app.use((error, _req, res, _next) => {
-  store.log("err", `HTTP ${error.status || 500}: ${error.message}`);
+  const rawStatus = Number(error?.status ?? error?.statusCode);
+  const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+  store.log("err", `HTTP ${status}: ${error?.message || error}`);
   if (res.headersSent) return;
-  res.status(error.status || 500).json({ ok: false, error: error.message || "Internal error" });
+  // Never echo an unexpected 5xx message (host paths, stack detail) to the client.
+  const message = status >= 500 ? "internal error" : error?.message || "request failed";
+  res.status(status).json({ ok: false, error: message });
 });
 
 /* -------------------------------------------------------------------- ws */
@@ -215,9 +228,15 @@ const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 64 * 1024 });
  * @returns {boolean}
  */
 const socketEntitled = (client) => {
-  if (access !== "license" || !client.user || client.user.role === "owner") return true;
-  const fresh = auth.findById(client.user.id);
-  return Boolean(fresh && LicenseStore.entitlement(fresh).active);
+  if (authDisabled) return true;
+  // Re-check the session itself, not only the license: logout, password change and
+  // session expiry must cut live sockets too.
+  if (!client.sessionToken) return false;
+  const fresh = auth.authenticate(client.sessionToken);
+  if (!fresh) return false;
+  client.user = fresh;
+  if (access !== "license" || fresh.role === "owner") return true;
+  return LicenseStore.entitlement(fresh).active;
 };
 
 /**
@@ -255,9 +274,19 @@ const broadcast = (payload) => {
   for (const client of wss.clients) {
     if (client.readyState !== WebSocket.OPEN) continue;
     if (!socketEntitled(client)) {
-      rejectSocket(client, "license inactive");
+      rejectSocket(client, "session ended or license inactive");
       continue;
     }
+    // Backpressure: a slow reader must not grow the sender queue without bound.
+    if (client.bufferedAmount > 4 * 1024 * 1024) {
+      try {
+        client.terminate();
+      } catch {
+        /* already gone */
+      }
+      continue;
+    }
+    if (client.bufferedAmount > 512 * 1024) continue;
     try {
       client.send(frame);
     } catch {
@@ -312,6 +341,17 @@ wss.on("connection", (socket, request) => {
       return;
     }
     socket.user = user;
+    socket.sessionToken = token;
+  }
+
+  // Cap live sockets per account and overall so one client cannot exhaust the process.
+  let owned = 0;
+  for (const client of wss.clients) {
+    if (socket.user && client.user && client.user.id === socket.user.id) owned += 1;
+  }
+  if (wss.clients.size > 300 || owned >= 8) {
+    rejectSocket(socket, "too many live connections");
+    return;
   }
 
   socket.isAlive = true;
@@ -453,6 +493,9 @@ process.on("SIGTERM", shutdown);
 process.on("unhandledRejection", (reason) => {
   store.log("err", `Unhandled rejection: ${reason?.message || reason}`);
 });
+// An uncaught exception leaves the process in an undefined state — log it and exit so
+// the supervisor restarts a clean instance instead of serving from a broken one.
 process.on("uncaughtException", (error) => {
-  store.log("err", `Uncaught exception: ${error.message}`);
+  store.log("err", `Uncaught exception: ${error?.stack || error}`);
+  process.exit(1);
 });

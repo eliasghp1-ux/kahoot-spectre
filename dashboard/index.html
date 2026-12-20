@@ -45,28 +45,35 @@
 
     <header class="land-hero">
       <div class="land-copy">
-        <p class="land-kicker">Kahoot answer key — works on any public or private game</p>
+        <dl class="land-facts">
+          <div><dt>game</dt><dd>any Kahoot PIN</dd></div>
+          <div><dt>key</dt><dd>live question stream</dd></div>
+          <div><dt>install</dt><dd>none</dd></div>
+        </dl>
         <h1 class="land-h1">Every answer, before the tiles finish loading.</h1>
-        <p class="land-lead">Type the game PIN and SPECTRE reads the live question stream: the correct tile is marked in your hand while the timer is still full. Want noise instead? Send a lobby of bots, spam reactions, or press one button to turn the tab into the game itself.</p>
+        <p class="land-lead">Type the game PIN. SPECTRE reads the live question stream and marks the correct tile before the timer moves. Play it straight with an auto-answering player, or flood the lobby with up to 200 bots and reaction spam. One button turns the tab into the game itself.</p>
         <div class="land-cta">
-          <a class="btn btn-ink" href="#pricing">get access — from €3</a>
+          <a class="btn btn-ink" href="#pricing">get access · from €3</a>
           <a class="btn btn-line" href="#how">how it works</a>
         </div>
-        <p class="land-footnote">No install. No quiz ID. One key opens one account.</p>
+        <p class="land-footnote">No quiz ID. Public or private. One key opens one account.</p>
 
         <figure class="specimen" aria-label="what a live question looks like in the console">
           <div class="specimen-head">
-            <span>Question 4 of 12</span>
-            <span class="specimen-timer">0:06 left</span>
+            <span>question 4 / 12</span>
+            <span class="specimen-timer">00:20</span>
           </div>
-          <p class="specimen-q">Which planet has the most moons?</p>
-          <div class="specimen-tiles" aria-hidden="true">
-            <div class="specimen-tile"><i class="shape shape-tri"></i>Venus</div>
-            <div class="specimen-tile"><i class="shape shape-dia"></i>Mars</div>
-            <div class="specimen-tile"><i class="shape shape-cir"></i>Saturn</div>
-            <div class="specimen-tile"><i class="shape shape-sq"></i>Mercury</div>
+          <div class="specimen-bar" aria-hidden="true"><i></i></div>
+          <div class="specimen-body">
+            <p class="specimen-q">Which planet has the most moons?</p>
+            <div class="specimen-tiles" aria-hidden="true">
+              <div class="specimen-tile"><i class="shape shape-tri"></i>Venus</div>
+              <div class="specimen-tile"><i class="shape shape-dia"></i>Mars</div>
+              <div class="specimen-tile specimen-key"><i class="shape shape-cir"></i>Saturn<b class="specimen-check">✓</b></div>
+              <div class="specimen-tile"><i class="shape shape-sq"></i>Mercury</div>
+            </div>
           </div>
-          <figcaption class="specimen-stamp">key: Saturn ✓</figcaption>
+          <figcaption class="specimen-stamp"><span>key: Saturn ✓</span><span>read from the live stream</span></figcaption>
         </figure>
       </div>
 
@@ -111,7 +118,7 @@
               <label class="field hidden" id="auth-license-field">
                 <span class="label">license key</span>
                 <input class="input mono" id="auth-license" name="licenseKey" type="text" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="SPECTRE-XXXXX-XXXXX-XXXXX" />
-                <span class="auth-hint" id="auth-license-hint">the key you were sent — it becomes this account's access</span>
+                <span class="auth-hint" id="auth-license-hint">paste the key from your order — it binds to this account and starts the clock</span>
               </label>
 
               <p class="auth-error hidden" id="auth-error" role="alert"></p>
@@ -178,46 +185,73 @@
         <span class="land-sec-no">03</span>
         <h2 class="land-h2">Pick a pass.</h2>
       </div>
-      <p class="land-sub">One key, one account. Pay in BTC, ETH, LTC or SOL — the key is issued the moment the transfer confirms, and the clock starts when you redeem it.</p>
+      <p class="land-sub">Every pass unlocks the full console — live answer key, auto-answering player, bot flooder and Kahoot disguise — on one account. Pay in BTC, ETH, LTC or SOL: the key is issued the moment the transfer confirms, and the clock starts when you redeem it.</p>
       <div class="price-sheet">
         <article class="price-col">
-          <h3 class="price-name">day pass</h3>
-          <p class="price-amount">€3</p>
+          <h3 class="price-name">Day pass</h3>
+          <p class="price-amount"><span class="price-cur">€</span>3</p>
           <p class="price-term">24 hours</p>
-          <ul><li>every feature</li><li>one account</li></ul>
+          <p class="price-rate">€3.00 / day</p>
           <a class="btn btn-line" href="#pricing" data-plan-cta="day">get a day key</a>
         </article>
         <article class="price-col price-col-featured">
           <span class="price-flag">most picked</span>
-          <h3 class="price-name">week</h3>
-          <p class="price-amount">€7</p>
+          <h3 class="price-name">Week pass</h3>
+          <p class="price-amount"><span class="price-cur">€</span>7</p>
           <p class="price-term">7 days</p>
-          <ul><li>every feature</li><li>one account</li></ul>
+          <p class="price-rate">€1.00 / day</p>
           <a class="btn btn-paper" href="#pricing" data-plan-cta="week">get a week key</a>
         </article>
         <article class="price-col">
-          <h3 class="price-name">month</h3>
-          <p class="price-amount">€15</p>
+          <h3 class="price-name">Month pass</h3>
+          <p class="price-amount"><span class="price-cur">€</span>15</p>
           <p class="price-term">30 days</p>
-          <ul><li>every feature</li><li>one account</li></ul>
+          <p class="price-rate">€0.50 / day</p>
           <a class="btn btn-line" href="#pricing" data-plan-cta="month">get a month key</a>
         </article>
         <article class="price-col">
-          <h3 class="price-name">lifetime</h3>
-          <p class="price-amount">€40</p>
+          <h3 class="price-name">Lifetime</h3>
+          <p class="price-amount"><span class="price-cur">€</span>40</p>
           <p class="price-term">never expires</p>
-          <ul><li>every feature</li><li>one account</li></ul>
+          <p class="price-rate">one-time payment</p>
           <a class="btn btn-line" href="#pricing" data-plan-cta="lifetime">get a lifetime key</a>
         </article>
       </div>
-      <p class="land-fine">Already have a key? <a href="#access" id="have-key-link">Create your account</a> and paste it in — access starts instantly.</p>
+      <p class="land-fine">Already have an access key? <a href="#auth-screen" id="have-key-link">Create your account</a> and paste it in — the plan starts the moment you redeem it.</p>
+
+      <div class="after-pay" aria-label="what happens after you pay">
+        <h3 class="after-pay-title">After you pay — the whole sequence.</h3>
+        <ol class="after-pay-steps">
+          <li>
+            <span class="after-pay-n">1</span>
+            <h4>Open an order</h4>
+            <p>Pick a pass and a coin. The EUR price is converted at the live rate with a few extra digits that are yours alone — the amount holds for 2 hours.</p>
+          </li>
+          <li>
+            <span class="after-pay-n">2</span>
+            <h4>Send that exact amount</h4>
+            <p>One transfer, one coin, on its own network. Sent from an exchange that shaves a withdrawal fee? Paste the transaction id — up to 3% short still settles.</p>
+          </li>
+          <li>
+            <span class="after-pay-n">3</span>
+            <h4>Get your key on the spot</h4>
+            <p>The server watches the wallet and the order page re-checks the chain every 12 seconds. When the transfer confirms, a <span class="mono">SPECTRE-XXXXX-XXXXX-XXXXX</span> key is minted and shown on the order — no human in the loop.</p>
+          </li>
+          <li>
+            <span class="after-pay-n">4</span>
+            <h4>Create your account</h4>
+            <p>One button fills the key into sign-up. It binds to that account and the clock starts then — not when you paid. Day 24 hours, week 7 days, month 30 days, lifetime never expires.</p>
+          </li>
+        </ol>
+      </div>
 
       <!-- crypto checkout: opened by any plan button above -->
-      <section class="checkout hidden" id="checkout" aria-label="crypto checkout" aria-live="polite">
+      <section class="checkout hidden" id="checkout" aria-label="crypto checkout">
         <div class="checkout-head">
           <div>
-            <h3 class="checkout-title">Pay <span id="checkout-plan-label">—</span></h3>
-            <p class="checkout-sub">Pick a coin and open an order. The exact amount below is yours alone — send it in one transfer and the key is issued here.</p>
+            <span class="checkout-eyebrow">checkout</span>
+            <h3 class="checkout-title"><span id="checkout-plan-label">—</span></h3>
+            <p class="checkout-sub" id="checkout-sub">Pick a plan and a coin, then create an order. The exact amount is yours alone — send it in one transfer and the key is issued here.</p>
           </div>
           <button type="button" class="checkout-close" id="checkout-close" aria-label="close checkout">×</button>
         </div>
@@ -225,10 +259,10 @@
           <label class="checkout-field">
             <span class="label">plan</span>
             <select class="select" id="checkout-plan">
-              <option value="day">day pass — €3</option>
-              <option value="week">week — €7</option>
-              <option value="month">month — €15</option>
-              <option value="lifetime">lifetime — €40</option>
+              <option value="day">Day pass — €3</option>
+              <option value="week">Week pass — €7</option>
+              <option value="month">Month pass — €15</option>
+              <option value="lifetime">Lifetime — €40</option>
             </select>
           </label>
           <label class="checkout-field">
@@ -252,25 +286,28 @@
             <span class="ticket-val mono ticket-addr" id="checkout-address">—</span>
             <button type="button" class="ticket-copy" id="checkout-copy-address">copy</button>
           </div>
-          <p class="ticket-note">Send only <strong id="checkout-coin-note">—</strong> on its own network. The order holds for <span id="checkout-timer" class="mono">2:00:00</span>. If the timer runs out after you have already sent, paste your transaction id below and check — late transfers still settle.</p>
-        </div>
-        <div class="checkout-actions">
-          <button type="button" class="btn btn-ink" id="checkout-start">create order</button>
-          <button type="button" class="btn btn-line hidden" id="checkout-check">i've sent it — check</button>
+          <p class="ticket-note">Send only <strong id="checkout-coin-note">—</strong> on its own network, in one transfer. The amount holds for <span id="checkout-timer" class="mono">2:00:00</span>.</p>
+          <p class="ticket-note">BTC and LTC count on the first confirmation; ETH and SOL once the transfer confirms. Timer ran out, or sent a little short? Paste the transaction id below and check — late transfers still settle, and up to 3% short settles too.</p>
         </div>
         <div class="checkout-tx hidden" id="checkout-tx-wrap">
           <label class="field">
-            <span class="label">transaction id (optional — paste it if you have it)</span>
+            <span class="label">transaction id <span class="label-opt">optional — paste it if you have it</span></span>
             <input class="input mono" id="checkout-txid" type="text" autocomplete="off" spellcheck="false" placeholder="txid / signature" />
           </label>
         </div>
+        <div class="checkout-actions">
+          <button type="button" class="btn btn-ink" id="checkout-start">create order</button>
+          <button type="button" class="btn btn-ink hidden" id="checkout-check">i've sent it — check</button>
+        </div>
         <p class="checkout-status" id="checkout-status" role="status"></p>
+        <p class="checkout-hint">Once an order is open, this page re-checks the chain every 12 seconds — the key appears below on its own. No refresh needed.</p>
         <div class="checkout-paid hidden" id="checkout-paid">
-          <p class="paid-head">Paid — here is your key. It stays on this order, so copy it now.</p>
+          <p class="paid-head">Paid — here is your key. Copy it now: the order lives in this tab, so a reload forgets it.</p>
           <div class="paid-key-row">
             <code class="paid-key" id="checkout-key">—</code>
             <button type="button" class="ticket-copy" id="checkout-copy-key">copy</button>
           </div>
+          <p class="paid-note">Your plan starts when you redeem it, not when you paid.</p>
           <button type="button" class="btn btn-ink" id="checkout-register">create account with this key</button>
         </div>
       </section>
@@ -284,17 +321,45 @@
       <div class="faq-list">
         <details class="land-faq"><summary>Does it need the quiz ID?</summary><p>No. SPECTRE reads the question, the choices and the correct flag out of the live game stream the host is already broadcasting.</p></details>
         <details class="land-faq"><summary>Will anyone see me cheating?</summary><p>On the host's side you look like a normal player. Next to you, press the disguise button — the tab turns into a real-looking Kahoot player screen, and Esc brings you back.</p></details>
-        <details class="land-faq"><summary>Can I use it on my phone?</summary><p>The console and the disguise are responsive. The key comes from the host's game stream, so any device with the PIN works.</p></details>
-        <details class="land-faq"><summary>What happens when my key expires?</summary><p>Sign-in still works, the console stops answering and shows a renewal note. Paste a new key and you are back.</p></details>
-        <details class="land-faq"><summary>How do I get a key?</summary><p>Pick a pass above and pay in BTC, ETH, LTC or SOL. The server watches the wallet, and the moment your transfer confirms it hands you a SPECTRE key on the spot — no waiting for a human. Each key opens exactly one account.</p></details>
-        <details class="land-faq"><summary>What if I send the wrong amount or pay late?</summary><p>The order shows the exact amount to send, including a few extra digits that are yours alone. If you paid a close amount or after the timer ran out, paste the transaction id in the checkout and check — anything within 3% of the price still settles.</p></details>
+        <details class="land-faq"><summary>Can I use it on my phone?</summary><p>The console and the disguise are responsive. The answer key comes from the host's game stream, so any device with the PIN works.</p></details>
+        <details class="land-faq"><summary>How do I get an access key?</summary><p>Pick a pass above and pay in BTC, ETH, LTC or SOL. The server watches the wallet, and the moment your transfer confirms it mints a SPECTRE key and shows it on the order — no waiting for a human. Each key opens exactly one account.</p></details>
+        <details class="land-faq"><summary>Do I need an account before I pay?</summary><p>No. The order comes first: pay, and the key appears on the order page. The <em>create account with this key</em> button fills it into the sign-up form for you.</p></details>
+        <details class="land-faq"><summary>What does a key look like, and when does the clock start?</summary><p><span class="mono">SPECTRE-XXXXX-XXXXX-XXXXX</span> — 15 characters from an alphabet with no 0, O, 1 or I, so it is hard to misread. It binds to the account you create with it, and the clock starts at that moment, not when you paid: 24 hours on a day pass, 7 days on a week pass, 30 days on a month pass, never on lifetime.</p></details>
+        <details class="land-faq"><summary>What if I send the wrong amount or pay late?</summary><p>The order shows the exact amount to send, including a few extra digits that are yours alone. If you paid a close amount or after the timer ran out, paste the transaction id in the checkout and check: with a transaction id, anything from 3% under to 50% over the price settles. Outside that window it will not, so copy the figure the order gives you — and one transaction settles one order.</p></details>
+        <details class="land-faq"><summary>Can I get a refund?</summary><p>No — crypto transfers cannot be reversed, so all sales are final. The order is built to be checked before you send: one address, one exact amount, the EUR price at the live rate, held for 2 hours. If a transfer does not land cleanly, paste its transaction id in the checkout — late and close amounts still settle.</p></details>
+        <details class="land-faq"><summary>What happens when my key expires?</summary><p>Sign-in still works, but the console stops answering and shows a renewal note. To keep playing, create a new account with a new key — each key binds to one account.</p></details>
+      </div>
+    </section>
+
+    <section class="land-close" aria-label="get access">
+      <div class="land-close-inner">
+        <p class="land-close-kicker">SPECTRE — live Kahoot answer key</p>
+        <h2 class="land-close-h2">The host opens the lobby. You already know the answers.</h2>
+        <div class="land-close-cta">
+          <a class="btn btn-paper" href="#pricing">get access — from €3</a>
+          <button type="button" class="btn btn-line-inv" id="land-close-key">i already have a key</button>
+        </div>
+        <p class="land-close-fine">No install · any public or private PIN · access key issued when the transfer confirms · BTC, ETH, LTC, SOL · one key, one account.</p>
       </div>
     </section>
 
     <footer class="land-foot">
-      <span class="land-brand">SPECTRE</span>
-      <span class="muted">Play smart. Stay invisible.</span>
-      <a class="land-share muted" href="https://twitter.com/intent/tweet?text=Every%20answer%2C%20before%20the%20tiles%20load.%20SPECTRE%20%E2%80%94%20live%20Kahoot%20answer%20key%2C%20any%20PIN%2C%20from%20%E2%82%AC3.&amp;url=https%3A%2F%2Fkahoothack.cv%2F" target="_blank" rel="noopener noreferrer">share on X</a>
+      <div class="land-foot-in">
+        <span class="land-brand">SPECTRE</span>
+        <span class="muted">Play smart. Stay invisible.</span>
+        <nav class="land-foot-links" aria-label="footer">
+          <a href="#how">how it works</a>
+          <a href="#features">features</a>
+          <a href="#pricing">pricing</a>
+          <a href="#faq">faq</a>
+        </nav>
+        <a class="land-share muted" href="https://twitter.com/intent/tweet?text=Every%20answer%2C%20before%20the%20tiles%20load.%20SPECTRE%20%E2%80%94%20live%20Kahoot%20answer%20key%2C%20any%20PIN%2C%20from%20%E2%82%AC3.&amp;url=https%3A%2F%2Fkahoothack.cv%2F" target="_blank" rel="noopener noreferrer">share on X</a>
+        <span class="land-status mono" id="land-status" hidden></span>
+      </div>
+      <div class="land-foot-base mono">
+        <span>© 2026 SPECTRE · kahoothack.cv</span>
+        <span>keys are minted by the server, not by hand</span>
+      </div>
     </footer>
   </div>
 
@@ -403,7 +468,7 @@
           <div class="card-head">
             <div>
               <h2 class="card-title">live log</h2>
-              <p class="card-sub">stream</p>
+              <p class="card-sub">console and game events</p>
             </div>
             <div class="row gap-sm">
               <input class="input input-sm" id="log-filter" type="text" placeholder="filter…" autocomplete="off" spellcheck="false" aria-label="filter log" />
@@ -471,10 +536,10 @@
             </div>
             <button type="button" class="switch" id="flood-reactions" role="switch" aria-checked="false" aria-label="spam reactions from flood bots"></button>
           </div>
-          <div class="row">
+          <div class="row flood-actions">
             <button class="btn btn-primary" id="flood-start" type="button">start flood</button>
-            <button class="btn btn-ghost" id="spawn-btn" type="button">spawn pool</button>
-            <button class="btn btn-danger" id="flood-stop" type="button">stop flood</button>
+            <button class="btn btn-ghost" id="spawn-btn" type="button" title="add bots to the pool without starting a flood">spawn pool</button>
+            <button class="btn btn-danger flood-stop" id="flood-stop" type="button">stop flood</button>
           </div>
         </section>
 
@@ -483,12 +548,15 @@
           <div class="card-head">
             <div>
               <h2 class="card-title">bots <span class="badge badge-count"><span class="mono" id="bot-count">0</span> alive</span></h2>
-              <p class="card-sub">live roster — name, status, score</p>
+              <p class="card-sub">live roster — name, mode, status, score</p>
             </div>
             <button class="btn btn-danger btn-sm" id="stop-all-btn" type="button">stop all</button>
           </div>
-          <div class="bots-split">
-            <div class="bot-list" id="bot-grid"></div>
+          <div class="bots-split" hidden>
+            <div class="bot-list-wrap">
+              <div class="bot-head" aria-hidden="true"><span>name</span><span>mode</span><span>status</span><span>score</span></div>
+              <div class="bot-list" id="bot-grid"></div>
+            </div>
             <aside class="reaction-side" aria-label="bot reactions">
               <div class="reaction-side-head">
                 <span class="label">reactions</span>
@@ -505,14 +573,17 @@
       <!-- ══ panel: system ═════════════════════════════════════════════ -->
       <div class="panel" data-panel="system" id="panel-system" role="tabpanel" aria-labelledby="tab-system" hidden>
         <section class="card" aria-label="modules">
-          <div class="card-head"><div><h2 class="card-title">modules</h2><p class="card-sub">what the engine is allowed to do</p></div></div>
+          <div class="card-head">
+            <div><h2 class="card-title">modules</h2><p class="card-sub">what the engine is allowed to do</p></div>
+            <span class="badge badge-count" id="module-count">—</span>
+          </div>
           <div class="module-list">
             <div class="module" data-module="autoAnswer">
-              <div><span class="module-title">autoAnswer</span><p class="module-sub muted">answer automatically from the live key</p></div>
-              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="autoAnswer"></button>
+              <div><span class="module-title">auto-answer</span><p class="module-sub muted">answer automatically from the live key</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="auto-answer"></button>
             </div>
             <div class="module" data-module="flooder">
-              <div><span class="module-title">flooder</span><p class="module-sub muted">flood joins — auto-answer toggle sets whether they answer</p></div>
+              <div><span class="module-title">flooder</span><p class="module-sub muted">bulk joins — answers follow the auto-answer switch</p></div>
               <button type="button" class="switch" role="switch" aria-checked="false" aria-label="flooder"></button>
             </div>
             <div class="module" data-module="swarm">
@@ -524,22 +595,22 @@
               <button type="button" class="switch" role="switch" aria-checked="true" aria-label="humanizer"></button>
             </div>
             <div class="module" data-module="adaptiveKey">
-              <div><span class="module-title">adaptiveKey</span><p class="module-sub muted">learn from reveals</p></div>
-              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="adaptiveKey"></button>
+              <div><span class="module-title">adaptive key</span><p class="module-sub muted">learn from reveals</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="adaptive key"></button>
             </div>
             <div class="module" data-module="autoRejoin">
-              <div><span class="module-title">autoRejoin</span><p class="module-sub muted">reconnect dropped sessions</p></div>
-              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="autoRejoin"></button>
+              <div><span class="module-title">auto-rejoin</span><p class="module-sub muted">reconnect dropped sessions</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="auto-rejoin"></button>
             </div>
             <div class="module" data-module="blindGuess">
-              <div><span class="module-title">blindGuess</span><p class="module-sub muted">guess when no key resolves</p></div>
-              <button type="button" class="switch" role="switch" aria-checked="false" aria-label="blindGuess"></button>
+              <div><span class="module-title">blind guess</span><p class="module-sub muted">guess when no key resolves</p></div>
+              <button type="button" class="switch" role="switch" aria-checked="false" aria-label="blind guess"></button>
             </div>
           </div>
         </section>
 
         <section class="card" id="settings-card" aria-label="settings">
-          <div class="card-head"><div><h2 class="card-title">bot behaviour</h2><p class="card-sub">defaults for new bots</p></div></div>
+          <div class="card-head"><div><h2 class="card-title">bot defaults</h2><p class="card-sub">timing, accuracy, naming and pool cap</p></div></div>
           <div class="form-grid">
             <label class="field"><span class="label">delay min · ms</span><input class="input" id="set-delay-min" type="number" min="0" max="10000" step="10" value="350" /></label>
             <label class="field"><span class="label">delay max · ms</span><input class="input" id="set-delay-max" type="number" min="0" max="15000" step="10" value="1200" /></label>
@@ -598,7 +669,7 @@
             </div>
             <span class="badge badge-count" id="license-stats">0 unused</span>
           </div>
-          <div class="form-grid">
+          <div class="form-grid license-form">
             <label class="field">
               <span class="label">plan</span>
               <select class="select" id="license-plan">
@@ -610,7 +681,7 @@
             </label>
             <label class="field"><span class="label">how many</span><input class="input" id="license-count" type="number" min="1" max="100" step="1" value="1" /></label>
             <label class="field"><span class="label">note</span><input class="input" id="license-note" type="text" maxlength="80" placeholder="buyer / reseller" /></label>
-            <div class="field"><span class="label">&nbsp;</span><button class="btn btn-primary" id="license-mint" type="button">mint keys</button></div>
+            <div class="field license-mint-field"><span class="label">issue</span><button class="btn btn-primary" id="license-mint" type="button">mint keys</button></div>
           </div>
           <div class="keys-out" id="license-keys" hidden></div>
           <div class="lic-list" id="license-list"></div>

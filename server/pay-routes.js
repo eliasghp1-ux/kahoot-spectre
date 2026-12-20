@@ -41,6 +41,13 @@ export function createPayRouter({ payments }) {
     name: "pay-order",
     message: "too many checkout attempts — wait a few minutes",
   });
+  // Polling and explicit txid checks hit public chain RPCs — cap them per IP.
+  const checkLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 90,
+    name: "pay-check",
+    message: "too many payment checks — wait a minute",
+  });
 
   router.get(
     "/config",
@@ -61,6 +68,7 @@ export function createPayRouter({ payments }) {
 
   router.get(
     "/order/:id",
+    checkLimiter,
     wrap(async (req, res) => {
       const order = await payments.checkOrder(req.params.id, {});
       res.status(200).json({ ok: true, data: { order } });
@@ -69,6 +77,7 @@ export function createPayRouter({ payments }) {
 
   router.post(
     "/order/:id/check",
+    checkLimiter,
     wrap(async (req, res) => {
       const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
       const txid = typeof body.txid === "string" ? body.txid : "";

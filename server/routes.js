@@ -212,7 +212,11 @@ function wrap(handler) {
           next(error);
           return;
         }
-        respondError(res, statusForError(error), messageForError(error));
+        const status = statusForError(error);
+        // Unexpected 5xx messages can carry host paths or stack detail — only deliberate
+        // RequestError messages (and all 4xx diagnostics) are echoed to the caller.
+        const message = status >= 500 && !(error instanceof RequestError) ? "internal error" : messageForError(error);
+        respondError(res, status, message);
       });
   };
 }
@@ -359,6 +363,9 @@ function requireModuleKey(value) {
 function requireStringArray(value, field) {
   if (!Array.isArray(value)) {
     throw new RequestError(400, `${field} must be an array of bot ids`);
+  }
+  if (value.length > 500) {
+    throw new RequestError(400, `${field} must have at most 500 entries`);
   }
   return value.map((item, index) => requireString(item, `${field}[${index}]`, { min: 1, max: 64 }));
 }
@@ -631,7 +638,11 @@ export function createRouter({ store, engine, config, licenses = null, auth = nu
         throw new RequestError(400, "delayMaxMs must be greater than or equal to delayMinMs");
       }
       if (body.mode !== undefined && body.mode !== null) {
-        options.mode = requireString(body.mode, "mode", { min: 1, max: 32 });
+        const mode = requireString(body.mode, "mode", { min: 1, max: 32 });
+        if (!["key", "split", "random"].includes(mode)) {
+          throw new RequestError(400, "mode must be key, split or random");
+        }
+        options.mode = mode;
       }
       if (body.autoAnswer !== undefined && body.autoAnswer !== null) {
         options.autoAnswer = requireBoolean(body.autoAnswer, "autoAnswer");
@@ -737,6 +748,9 @@ export function createRouter({ store, engine, config, licenses = null, auth = nu
       if (query.length === 0) {
         throw new RequestError(400, "q is required and must be a non-empty search string");
       }
+      if (query.length > 120) {
+        throw new RequestError(400, "q must be at most 120 characters");
+      }
 
       const result = await engine.searchQuiz(query);
       const results = Array.isArray(result)
@@ -752,10 +766,15 @@ export function createRouter({ store, engine, config, licenses = null, auth = nu
     apiPaths("/recon/scan"),
     wrap(async (req, res) => {
       const body = readBody(req);
-      const start = requireInteger(body.start, "start", { min: 0 });
-      const end = requireInteger(body.end, "end", { min: 0 });
+      const MAX_PIN = 99_999_999;
+      const MAX_SCAN_RANGE = 100_000;
+      const start = requireInteger(body.start, "start", { min: 0, max: MAX_PIN });
+      const end = requireInteger(body.end, "end", { min: 0, max: MAX_PIN });
       if (end < start) {
         throw new RequestError(400, "end must be greater than or equal to start");
+      }
+      if (end - start + 1 > MAX_SCAN_RANGE) {
+        throw new RequestError(400, `range must cover at most ${MAX_SCAN_RANGE} PINs — scan it in slices`);
       }
 
       const options = { start, end };
@@ -779,7 +798,8 @@ export function createRouter({ store, engine, config, licenses = null, auth = nu
 
   router.post(
     apiPaths("/report"),
-    wrap(async (_req, res) => {
+    wrap(async (req, res) => {
+      requireOwner(req);
       if (typeof engine.writeReport !== "function") {
         throw new RequestError(501, "engine.writeReport is not available");
       }
@@ -790,7 +810,8 @@ export function createRouter({ store, engine, config, licenses = null, auth = nu
       if (reportPath === null || reportPath.length === 0) {
         throw new RequestError(500, "engine.writeReport() did not return a file path");
       }
-      respondOk(res, { path: reportPath });
+      // Never echo the host's absolute filesystem layout to a client.
+      respondOk(res, { path: reportPath.split(/[\\/]/).pop() });
     }),
   );
 

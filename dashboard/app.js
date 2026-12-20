@@ -348,6 +348,10 @@ function setPanel(name, options = {}) {
     panel.classList.toggle("active", on);
     panel.hidden = !on;
   }
+  if (next === "play" && logFollow) {
+    const logHost = byId("log-list");
+    if (logHost) logHost.scrollTop = logHost.scrollHeight;
+  }
   if (options.focus) {
     try { history.replaceState(null, "", `#${next}`); } catch { /* file:// or sandboxed */ }
   }
@@ -590,11 +594,17 @@ function applyModuleState(moduleEl, enabled) {
   toggle.classList.toggle("on", enabled);
   toggle.setAttribute("aria-checked", enabled ? "true" : "false");
 }
+function updateModuleCount() {
+  const rows = all(".module[data-module]");
+  const on = rows.filter((moduleEl) => moduleEl.dataset.on === "true").length;
+  setText("module-count", `${fmtInt(on)} of ${fmtInt(rows.length)} on`);
+}
 function renderModules(snapshot) {
   const modules = snapshot.modules || {};
   for (const moduleEl of all(".module[data-module]")) {
     if (moduleEl.dataset.module) applyModuleState(moduleEl, Boolean(modules[moduleEl.dataset.module]));
   }
+  updateModuleCount();
 }
 
 function renderBots(snapshot) {
@@ -610,19 +620,23 @@ function renderBots(snapshot) {
       row.dataset.status = status;
       const reactionNote = bot.reactionSpam ? `reactions ${fmtInt(bot.reactionsSent || 0)}${bot.lastReaction ? ` · last ${bot.lastReaction}` : ""}` : "";
       row.title = [bot.name || "bot", `status ${status}`, `score ${fmtInt(bot.score)}`, bot.autoAnswer ? "auto-answer" : "", reactionNote, bot.latencyMs ? `${fmtMs(bot.latencyMs)}` : ""].filter(Boolean).join(" · ");
-      const tag = `${bot.flood ? "flood" : "pool"}${bot.autoAnswer ? " · auto" : ""}${bot.reactionSpam ? " · rx" : ""}`;
+      const tag = [bot.flood ? "flood" : "pool", bot.autoAnswer ? "auto" : "", bot.reactionSpam ? "rx" : ""].filter(Boolean).join(" · ");
       row.append(
         h("span", "bot-name", short(bot.name || "ghost")),
-        h("span", `pill ${bot.flood ? "pill-flood" : "pill-plain"}`, tag),
+        h("span", "bot-tag mono", tag),
         h("span", "bot-status", status),
         h("span", "bot-score mono", fmtInt(bot.score)),
       );
       fragment.append(row);
     }
-    if (bots.length > visible.length) fragment.append(h("p", "hint", `+${fmtInt(bots.length - visible.length)} more not shown`));
+    if (bots.length > visible.length) fragment.append(h("p", "hint bot-more", `+${fmtInt(bots.length - visible.length)} more not shown`));
   });
+  const split = byId("bot-grid")?.closest(".bots-split");
+  if (split) split.hidden = bots.length === 0;
   const empty = byId("bot-empty");
   if (empty) empty.hidden = bots.length > 0;
+  const stopAll = byId("stop-all-btn");
+  if (stopAll) stopAll.disabled = bots.length === 0;
 }
 
 /** Side feed: latest reaction per bot, newest first, plus the running total. */
@@ -650,6 +664,8 @@ function renderReactions(snapshot) {
   if (empty) empty.hidden = active.length > 0;
 }
 
+let logFollow = true;
+
 function renderLogs() {
   const host = byId("log-list");
   if (!host) return;
@@ -660,6 +676,9 @@ function renderLogs() {
     return `${entry.level} ${entry.msg}`.toLowerCase().includes(filter);
   }).slice(-LOG_RENDER_CAP);
   const signature = `${entries.length}|${entries[entries.length - 1]?.ts || 0}|${filter}|${store.clearedAt}`;
+  const changed = host.dataset.signature !== signature;
+  const hidden = host.clientHeight === 0;
+  const previousTop = host.scrollTop;
   rebuild(host, signature, (fragment) => {
     for (const entry of entries) {
       const line = h("div", "log-line");
@@ -673,7 +692,8 @@ function renderLogs() {
     }
     if (!entries.length) fragment.append(h("p", "hint log-empty", filter ? `no events match “${store.filter}”` : "no events yet"));
   });
-  host.scrollTop = host.scrollHeight;
+  if (!changed || hidden) return;
+  host.scrollTop = logFollow ? host.scrollHeight : previousTop;
 }
 
 function syncValue(node, value) {
@@ -816,6 +836,7 @@ async function toggleModule(moduleEl) {
   if (!name) return;
   const enabled = moduleEl.dataset.on !== "true";
   applyModuleState(moduleEl, enabled);
+  updateModuleCount();
   try {
     const result = await api("POST", "/api/modules", { name, enabled });
     if (result?.modules && store.snapshot) {
@@ -824,6 +845,7 @@ async function toggleModule(moduleEl) {
     }
   } catch (error) {
     applyModuleState(moduleEl, !enabled);
+    updateModuleCount();
     toast("danger", error && error.message ? error.message : "module toggle failed");
   }
 }
@@ -1051,6 +1073,16 @@ function setAuthMode(mode) {
   if (password) password.setAttribute("autocomplete", register ? "new-password" : "current-password");
   const hint = byId("auth-hint");
   if (hint) hint.textContent = register ? "10 characters minimum · hashed locally" : "10 characters minimum";
+  const heading = byId("auth-heading");
+  if (heading) heading.textContent = register ? (authNeedsSetup ? "create the owner account" : "create your account") : "sign in to your console";
+  const copy = byId("auth-copy");
+  if (copy) {
+    copy.textContent = register
+      ? needsLicense
+        ? "Paste the access key from your order. It binds to this account and starts your plan clock."
+        : "Pick a username and a password. This account stays on this server."
+      : "One account per access key. Sign in to lock a PIN and start playing.";
+  }
   const note = byId("auth-note");
   if (note) {
     note.textContent = authNeedsSetup
@@ -1225,7 +1257,7 @@ function focusAccess(mode) {
 /* --- crypto checkout ---------------------------------------------- */
 
 /** Display names for plan ids; prices come from GET /api/pay/config. */
-const PAY_PLAN_NAMES = { day: "day pass", week: "week", month: "month", lifetime: "lifetime" };
+const PAY_PLAN_NAMES = { day: "Day pass", week: "Week pass", month: "Month pass", lifetime: "Lifetime" };
 
 /** @type {{enabled: boolean, plans: Array<{id:string,label:string,days:number|null,eur:number}>, coins: Array<{id:string,name:string,network:string,address:string}>}|null} */
 let payConfig = null;
@@ -1317,6 +1349,14 @@ function renderPayOrder() {
   const coinSelect = byId("checkout-coin");
 
   const exists = Boolean(order);
+  const sub = byId("checkout-sub");
+  if (sub) {
+    sub.textContent = !exists
+      ? "Pick a coin and open an order. The amount is the EUR price at the live rate plus a few digits that are yours alone — send it in one transfer and the key is issued here."
+      : order.status === "paid"
+        ? "Payment confirmed. Copy the key below, or create your account with it."
+        : "Send the exact amount in one transfer. This page re-checks the chain every 12 seconds and issues your key here the moment it confirms.";
+  }
   ticket?.classList.toggle("hidden", !exists);
   txWrap?.classList.toggle("hidden", !exists || order.status === "paid");
   check?.classList.toggle("hidden", !exists || order.status === "paid");
@@ -1519,10 +1559,25 @@ function wireCheckout() {
 function wireLanding() {
   bind("landing-enter", "click", () => focusAccess(authNeedsSetup || authLicenseRequired ? "register" : "login"));
   bind("have-key-link", "click", (event) => { event.preventDefault(); focusAccess("register"); });
+  bind("land-close-key", "click", () => focusAccess("register"));
   for (const cta of all("[data-plan-cta]")) {
     on(cta, "click", (event) => { event.preventDefault(); openCheckout(cta.dataset.planCta || "week"); });
   }
   wireCheckout();
+}
+
+/** Footer status line: reads the real /api/health and stays hidden if it fails. */
+async function loadLandingStatus() {
+  const node = byId("land-status");
+  if (!node) return;
+  try {
+    const health = await api("GET", "/api/health");
+    if (!health || !health.version) return;
+    node.textContent = `console online · v${health.version}${health.demo ? " · demo" : ""}`;
+    node.hidden = false;
+  } catch {
+    /* no answer — leave it hidden; a status line that guesses is worse than none */
+  }
 }
 
 function wireAuth() {
@@ -1609,15 +1664,29 @@ function showMintedKeys(keys) {
 
 function renderLicenses() {
   const { licenses, stats, plans, access } = licenseView;
-  setText("license-stats", stats ? `${fmtInt(stats.unused)} unused · ${fmtInt(stats.active)} active` : "0 unused");
-  setText("license-access-badge", access || "license");
+  if (stats) {
+    const parts = [`${fmtInt(stats.unused)} unused`, `${fmtInt(stats.active)} active`];
+    if (Number(stats.expired) > 0) parts.push(`${fmtInt(stats.expired)} expired`);
+    if (Number(stats.revoked) > 0) parts.push(`${fmtInt(stats.revoked)} revoked`);
+    setText("license-stats", parts.join(" · "));
+  } else {
+    setText("license-stats", "0 unused");
+  }
+  const accessBadge = byId("license-access-badge");
+  if (accessBadge) {
+    accessBadge.textContent = access ? `${access} mode` : "license";
+    accessBadge.title = "how new accounts are admitted on this instance";
+  }
   const planSelect = byId("license-plan");
   if (planSelect && plans.length > 0 && planSelect.dataset.synced !== "true") {
     planSelect.dataset.synced = "true";
     const currentValue = planSelect.value;
     planSelect.replaceChildren();
     for (const plan of plans) {
-      const option = h("option", null, `${plan.label || plan.id} — ${plan.days === null ? "never expires" : `${plan.days} day${plan.days === 1 ? "" : "s"}`}`);
+      const duration = plan.days === null || plan.days === undefined
+        ? "never expires"
+        : plan.label || `${plan.days} day${plan.days === 1 ? "" : "s"}`;
+      const option = h("option", null, `${plan.id} — ${duration}`);
       option.value = plan.id;
       planSelect.append(option);
     }
@@ -1627,25 +1696,27 @@ function renderLicenses() {
   const list = byId("license-list");
   if (list) {
     list.replaceChildren();
-    for (const record of [...licenses].reverse()) {
+    // The server returns the list newest first; keep that order so freshly minted keys stay on top.
+    for (const record of licenses) {
+      const status = String(record.status || "unused");
       const row = h("div", "lic-row");
-      row.dataset.status = record.status || "unused";
+      row.dataset.status = status;
       const who = record.redeemedByName ? `@${record.redeemedByName}` : record.note ? String(record.note) : "—";
-      const when = record.expiresAt ? `exp ${String(record.expiresAt).slice(0, 10)}` : record.status === "unused" ? "not redeemed" : "never expires";
+      const when = record.expiresAt ? `exp ${String(record.expiresAt).slice(0, 10)}` : status === "unused" ? "not redeemed" : "never expires";
       row.append(
-        h("span", "mono", `${record.prefix}…`),
+        h("span", "mono lic-key", `${record.prefix}…`),
         h("span", "lic-plan", record.plan || "—"),
-        h("span", "pill", record.status || "unused"),
+        h("span", "pill lic-status", status),
         h("span", "lic-who", who),
         h("span", "lic-when", when),
       );
-      if (record.status !== "revoked") {
-        const revoke = h("button", "btn btn-danger btn-sm", "revoke");
+      if (status !== "revoked") {
+        const revoke = h("button", "btn btn-danger btn-sm lic-action", "revoke");
         revoke.type = "button";
         revoke.addEventListener("click", () => revokeLicense(record));
         row.append(revoke);
       } else {
-        row.append(h("span", "muted mono", "—"));
+        row.append(h("span", "lic-action muted mono", "—"));
       }
       list.append(row);
     }
@@ -1768,6 +1839,11 @@ function wireActions() {
     toggleFloodReactions();
   });
   bind("log-filter", "input", (event) => { store.filter = String(event.target?.value || ""); scheduleRender(); });
+  const logHost = byId("log-list");
+  on(logHost, "scroll", () => {
+    if (!logHost || logHost.clientHeight === 0) return;
+    logFollow = logHost.scrollHeight - logHost.scrollTop - logHost.clientHeight < 24;
+  });
   bind("account-display", "keydown", (event) => { if (event.key === "Enter") byId("account-save")?.click(); });
   bind("account-new", "keydown", (event) => { if (event.key === "Enter") byId("account-password-btn")?.click(); });
   bind("modal", "click", (event) => { if (event.target === byId("modal")) closeModal(false); });
@@ -1828,6 +1904,7 @@ function startDashboard() {
 async function boot() {
   wireAuth();
   wireLanding();
+  loadLandingStatus();
 
   let status = null;
   try {

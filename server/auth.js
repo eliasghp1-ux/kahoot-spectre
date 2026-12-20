@@ -190,6 +190,8 @@ export class AuthStore {
   #sessions = new Map();
   /** @type {Map<string, {fails:number, until:number}>} */
   #lockouts = new Map();
+  /** True when users.json existed but could not be read/parsed: boot continues, sign-ups stay closed. */
+  #degraded = false;
   /** @type {Promise<void>} */
   #saveChain = Promise.resolve();
   /** @type {(level:string, message:string)=>void} */
@@ -215,9 +217,16 @@ export class AuthStore {
     return this.#file;
   }
 
-  /** True once at least one account exists. Drives first-run "create owner" mode. */
+  /** True once at least one account exists, or the store could not be trusted on boot. */
   hasUsers() {
-    return this.#users.length > 0;
+    // A store that could not be read is NOT a fresh install: treating it as one would
+    // re-open owner registration to anyone after a corrupt file or failed restore.
+    return this.#users.length > 0 || this.#degraded;
+  }
+
+  /** True when users.json existed but was unreadable or invalid — sign-ups stay closed. */
+  get degraded() {
+    return this.#degraded;
   }
 
   /** Number of registered accounts. */
@@ -226,8 +235,9 @@ export class AuthStore {
   }
 
   /**
-   * Load accounts from disk. A missing file is a clean first run; a corrupt file is
-   * moved aside so the console can still boot instead of bricking on bad JSON.
+   * Load accounts from disk. A missing file is a clean first run; a corrupt or
+   * unreadable file is moved aside so the console can still boot, but the store
+   * stays degraded (closed for registration) instead of failing open.
    * @returns {Promise<void>}
    */
   async load() {
@@ -236,7 +246,8 @@ export class AuthStore {
       raw = await fs.readFile(this.#file, "utf8");
     } catch (error) {
       if (error?.code === "ENOENT") return;
-      this.#log("warn", `auth: cannot read account file (${error?.code || error?.message}) — starting empty`);
+      this.#degraded = true;
+      this.#log("err", `auth: cannot read account file (${error?.code || error?.message}) — sign-ups stay closed`);
       return;
     }
 
@@ -244,13 +255,14 @@ export class AuthStore {
     try {
       parsed = JSON.parse(raw);
     } catch {
+      this.#degraded = true;
       const backup = `${this.#file}.corrupt-${Date.now()}`;
       try {
         await fs.rename(this.#file, backup);
       } catch {
         /* best effort */
       }
-      this.#log("err", `auth: account file was not valid JSON — moved to ${path.basename(backup)}`);
+      this.#log("err", `auth: account file was not valid JSON — moved to ${path.basename(backup)}; sign-ups stay closed`);
       return;
     }
 
@@ -266,6 +278,16 @@ export class AuthStore {
         user.params &&
         typeof user.params.N === "number"
       ) {
+        const storedLicense =
+          user.license && typeof user.license === "object" && typeof user.license.plan === "string"
+            ? {
+                plan: user.license.plan,
+                days: typeof user.license.days === "number" ? user.license.days : null,
+                expiresAt: typeof user.license.expiresAt === "string" ? user.license.expiresAt : null,
+                keyPrefix: typeof user.license.keyPrefix === "string" ? user.license.keyPrefix : null,
+                revoked: user.license.revoked === true,
+              }
+            : null;
         valid.push({
           id: user.id,
           username: user.username,
@@ -282,6 +304,9 @@ export class AuthStore {
           createdAt: typeof user.createdAt === "string" ? user.createdAt : new Date().toISOString(),
           lastLoginAt: typeof user.lastLoginAt === "string" ? user.lastLoginAt : null,
           tutorialSeen: user.tutorialSeen === true,
+          // The entitlement snapshot MUST survive a restart: dropping it here would 402 every
+          // paid operator after a deploy and erase their license on the next save.
+          license: storedLicense,
         });
       }
     }
@@ -323,6 +348,9 @@ export class AuthStore {
    * @returns {Promise<{user: object, session: {token:string, expiresAt:number}}>}
    */
   async register({ username, password, displayName, license = null } = {}) {
+    if (this.#degraded) {
+      throw new AuthError(503, "account store is in a degraded state — restore users.json before registering", "STORE_DEGRADED");
+    }
     const handle = validateUsername(username);
     const secret = validatePassword(password, handle);
     const name = validateDisplayName(displayName, handle);
@@ -372,11 +400,21 @@ export class AuthStore {
     const handle = normalizeUsername(username);
     const secret = typeof password === "string" ? password : "";
 
-    const lock = this.#lockouts.get(handle);
+    // Lockout is keyed per (account, source IP): five bad guesses from an attacker's
+    // address lock that address out, not the real owner sitting at another one.
+    // Cap the account component of the lock key: an attacker-supplied 200 KB username must
+    // not become a 200 KB Map key per request.
+    const lockKey = `${handle.slice(0, 64)}|${String(ip || "").slice(0, 64)}`;
+    const lock = this.#lockouts.get(lockKey);
     if (lock && lock.until > Date.now()) {
       const seconds = Math.ceil((lock.until - Date.now()) / 1000);
       throw new AuthError(429, `too many attempts — try again in ${seconds}s`, "LOCKED");
     }
+    // Reserve the attempt synchronously before the scrypt await: concurrent wrong guesses
+    // each read the same counter otherwise, overwrite each other, and never trip the lock.
+    const attempt = (lock?.fails || 0) + 1;
+    this.#lockouts.set(lockKey, { fails: attempt, until: 0 });
+    this.#pruneLockouts();
 
     const user = this.#users.find((entry) => entry.username === handle);
     let valid = false;
@@ -389,20 +427,27 @@ export class AuthStore {
     }
 
     if (!valid) {
-      const fails = (lock?.fails || 0) + 1;
-      if (fails >= LOCKOUT_THRESHOLD) {
-        this.#lockouts.set(handle, { fails: 0, until: Date.now() + LOCKOUT_MS });
+      if (attempt >= LOCKOUT_THRESHOLD) {
+        this.#lockouts.set(lockKey, { fails: 0, until: Date.now() + LOCKOUT_MS });
         this.#log("warn", `auth: lockout armed for ${handle || "(empty)"}`);
         throw new AuthError(429, "too many attempts — locked for 15 minutes", "LOCKED");
       }
-      this.#lockouts.set(handle, { fails, until: 0 });
       throw new AuthError(401, "invalid username or password", "INVALID_CREDENTIALS");
     }
 
-    this.#lockouts.delete(handle);
+    this.#lockouts.delete(lockKey);
     user.lastLoginAt = new Date().toISOString();
     await this.#save();
     return { user: this.publicUser(user), session: this.createSession(user.id, { ip, userAgent }) };
+  }
+
+  /** Drop expired lockout entries once the map grows past a sane ceiling. */
+  #pruneLockouts() {
+    if (this.#lockouts.size <= 4096) return;
+    const now = Date.now();
+    for (const [key, entry] of this.#lockouts) {
+      if (!(entry.until > now)) this.#lockouts.delete(key);
+    }
   }
 
   /**
@@ -509,6 +554,22 @@ export class AuthStore {
   }
 
   /**
+   * Remove an account and its sessions. Used to roll back a sign-up whose license
+   * reservation was revoked before it could be committed.
+   * @param {string} userId
+   * @returns {Promise<boolean>}
+   */
+  async removeUser(userId) {
+    const index = this.#users.findIndex((entry) => entry.id === userId);
+    if (index === -1) return false;
+    const [removed] = this.#users.splice(index, 1);
+    this.logoutAll(userId);
+    await this.#save();
+    this.#log("warn", `auth: account rolled back · ${removed.username}`);
+    return true;
+  }
+
+  /**
    * Change a password after verifying the current one. All sessions for the account
    * are revoked; the caller should mint a fresh session for the current browser.
    * @param {string} userId
@@ -519,12 +580,31 @@ export class AuthStore {
     const user = this.#users.find((entry) => entry.id === userId);
     if (!user) throw new AuthError(401, "session no longer valid", "UNAUTHENTICATED");
 
+    // Per-account lockout: a stolen session cannot use /password as an unbounded oracle
+    // for guessing the current password.
+    const lockKey = `pw:${userId}`;
+    const lock = this.#lockouts.get(lockKey);
+    if (lock && lock.until > Date.now()) {
+      const seconds = Math.ceil((lock.until - Date.now()) / 1000);
+      throw new AuthError(429, `too many attempts — try again in ${seconds}s`, "LOCKED");
+    }
+    // Reserve synchronously before the scrypt await (same race as login).
+    const attempt = (lock?.fails || 0) + 1;
+    this.#lockouts.set(lockKey, { fails: attempt, until: 0 });
+    this.#pruneLockouts();
+
     const current = typeof currentPassword === "string" ? currentPassword : "";
     const derived = await derive(current, Buffer.from(user.salt, "hex"), user.params);
     const expected = Buffer.from(user.hash, "hex");
     if (derived.length !== expected.length || !timingSafeEqual(derived, expected)) {
+      if (attempt >= LOCKOUT_THRESHOLD) {
+        this.#lockouts.set(lockKey, { fails: 0, until: Date.now() + LOCKOUT_MS });
+        this.#log("warn", `auth: password-change lockout armed for ${user.username}`);
+        throw new AuthError(429, "too many attempts — locked for 15 minutes", "LOCKED");
+      }
       throw new AuthError(401, "current password is incorrect", "INVALID_CREDENTIALS");
     }
+    this.#lockouts.delete(lockKey);
 
     const next = validatePassword(newPassword, user.username);
     if (next === current) {

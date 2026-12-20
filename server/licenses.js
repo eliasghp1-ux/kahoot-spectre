@@ -179,7 +179,7 @@ export class LicenseStore {
    */
   async create({ count = 1, plan = "month", days, note = "" } = {}) {
     const wanted = Math.min(100, Math.max(1, Math.floor(Number(count) || 1)));
-    const spec = LICENSE_PLANS[plan];
+    const spec = Object.hasOwn(LICENSE_PLANS, plan) ? LICENSE_PLANS[plan] : null;
     if (!spec) {
       throw new LicenseError(400, `unknown plan — use ${Object.keys(LICENSE_PLANS).join(", ")}`, "INVALID_PLAN");
     }
@@ -301,6 +301,14 @@ export class LicenseStore {
     this.#pending.delete(reservation.hash);
     const record = this.#records.find((entry) => entry.hash === reservation.hash);
     if (!record) throw new LicenseError(500, "license reservation lost", "LICENSE_LOST");
+    // Re-check after the registration await: the key may have been revoked or redeemed
+    // by another path while this sign-up was in flight.
+    if (record.revokedAt) {
+      throw new LicenseError(403, "that license key has been revoked", "LICENSE_REVOKED");
+    }
+    if (record.redeemedBy) {
+      throw new LicenseError(403, "that license key has already been used", "LICENSE_REDEEMED");
+    }
     const now = new Date();
     const expiresAt = record.days === null ? null : new Date(now.getTime() + record.days * 86_400_000).toISOString();
     record.redeemedBy = userId;
@@ -324,9 +332,18 @@ export class LicenseStore {
    * @returns {Promise<object>}
    */
   async revoke({ id, prefix } = {}) {
-    const record = this.#records.find(
-      (entry) => (id && entry.id === id) || (prefix && entry.prefix.toUpperCase() === String(prefix).toUpperCase()),
-    );
+    let record;
+    if (id) {
+      // An explicit id never falls through to a prefix lookup that could hit a different key.
+      record = this.#records.find((entry) => entry.id === id);
+    } else if (prefix) {
+      const needle = String(prefix).toUpperCase();
+      const matches = this.#records.filter((entry) => entry.prefix.toUpperCase() === needle);
+      if (matches.length > 1) {
+        throw new LicenseError(409, "that prefix matches more than one license — revoke by id", "LICENSE_AMBIGUOUS");
+      }
+      record = matches[0];
+    }
     if (!record) throw new LicenseError(404, "license not found", "LICENSE_NOT_FOUND");
     if (!record.revokedAt) {
       record.revokedAt = new Date().toISOString();
