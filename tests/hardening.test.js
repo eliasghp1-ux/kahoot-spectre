@@ -10,8 +10,8 @@ import path from "node:path";
 
 import { DEFAULT_WALLETS, PaymentError, createPayments } from "../server/payments.js";
 import { LicenseStore } from "../server/licenses.js";
-import { AuthError, AuthStore } from "../server/auth.js";
-import { isSecureRequest } from "../server/security.js";
+import { AuthError, AuthStore, IP_FAILURE_THRESHOLD, MAX_SESSIONS_PER_USER } from "../server/auth.js";
+import { isSecureRequest, securityHeaders } from "../server/security.js";
 
 const RATES = {
   bitcoin: { eur: 90000 },
@@ -326,4 +326,64 @@ test("a license revoked mid-signup cannot be committed, and revoke by id never f
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("failed logins are budgeted per source IP across rotating usernames", async () => {
+  const { dir, store } = await freshAuth();
+  try {
+    await store.register({ username: "owner", password: "correct horse battery" });
+    const attackerIp = "203.0.113.44";
+    for (let index = 0; index < IP_FAILURE_THRESHOLD; index += 1) {
+      await assert.rejects(
+        store.login({ username: `ghost-${index}`, password: "wrong password guess", ip: attackerIp }),
+        (error) => error instanceof AuthError && error.status === 401,
+      );
+    }
+    await assert.rejects(
+      store.login({ username: "owner", password: "correct horse battery", ip: attackerIp }),
+      (error) => error instanceof AuthError && error.status === 429 && error.code === "LOCKED",
+      "the address is parked even with valid credentials once its failure budget is spent",
+    );
+    const owner = await store.login({ username: "owner", password: "correct horse battery", ip: "198.51.100.7" });
+    assert.equal(owner.user.username, "owner", "another address is unaffected");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("sessions are capped per account: the newest stays valid and the total never exceeds the cap", async () => {
+  const { dir, store } = await freshAuth();
+  try {
+    const { user } = await store.register({ username: "owner", password: "correct horse battery" });
+    const tokens = [];
+    for (let index = 0; index < MAX_SESSIONS_PER_USER + 5; index += 1) {
+      tokens.push(store.createSession(user.id, { ip: "198.51.100.2" }).token);
+    }
+    const live = tokens.filter((token) => store.authenticate(token));
+    assert.equal(live.length, MAX_SESSIONS_PER_USER, `exactly ${MAX_SESSIONS_PER_USER} live sessions survive`);
+    assert.equal(store.authenticate(tokens[tokens.length - 1])?.username, "owner", "newest session works");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("security headers: CSP locks script attributes and frames; TLS adds HSTS and upgrade-insecure-requests", () => {
+  const collect = (req) => {
+    const headers = {};
+    securityHeaders()(req, { setHeader: (name, value) => { headers[name] = value; } }, () => {});
+    return headers;
+  };
+  const https = collect({ secure: true, headers: {} });
+  assert.match(https["Content-Security-Policy"], /script-src 'self'/);
+  assert.match(https["Content-Security-Policy"], /script-src-attr 'none'/);
+  assert.match(https["Content-Security-Policy"], /frame-src 'none'/);
+  assert.match(https["Content-Security-Policy"], /frame-ancestors 'none'/);
+  assert.match(https["Content-Security-Policy"], /upgrade-insecure-requests/);
+  assert.match(https["Strict-Transport-Security"], /max-age=31536000/);
+  assert.equal(https["X-XSS-Protection"], "0");
+  assert.equal(https["Origin-Agent-Cluster"], "?1");
+  assert.equal(https["X-Content-Type-Options"], "nosniff");
+  const http = collect({ secure: false, headers: {} });
+  assert.equal(http["Strict-Transport-Security"], undefined, "no HSTS over plain HTTP");
+  assert.doesNotMatch(http["Content-Security-Policy"], /upgrade-insecure-requests/);
 });

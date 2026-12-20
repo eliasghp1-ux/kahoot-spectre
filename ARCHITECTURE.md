@@ -20,7 +20,7 @@ later account needs an unused key minted in the owner's vault (`server/licenses.
 `SPECTRE-XXXXX-XXXXX-XXXXX`, only a SHA-256 hash + prefix on disk). A signed-in non-owner whose
 key is expired or revoked keeps the auth routes but every other `/api` route returns
 `402 { ok:false, error, code:"LICENSE_INACTIVE" }` and `/ws` closes `1008 "license inactive"`.
-The dashboard serves a marketing landing while signed out, a three-tab console when signed in,
+The dashboard serves a marketing landing while signed out, a four-tab console when signed in,
 and a one-press disguise (`dashboard/stealth.js` + `stealth.css`) that repaints the screen as
 the real Kahoot player without touching the grayscale console CSS.
 
@@ -77,7 +77,7 @@ kahoot-spectre/
       pool.js                   (agent 07)
       pins.js                   (agent 08)
   dashboard/
-    index.html                  (landing + auth gate + three-tab console, vault card, disguise layer)
+    index.html                  (landing + auth gate + four-tab console, vault card, disguise layer)
     styles.css                  (black-and-white tokens only, no external assets)
     stealth.css                 (disguise palette + Kahoot! player layout, loaded only for #stealth)
     stealth.js                  (stealth controller: enter/exit/toggle, capture-phase Escape)
@@ -111,7 +111,7 @@ kahoot-spectre/
     auth.test.js                (v1.1.0 — AuthStore, lockout, password change, corrupt file, cookies)
     signups.test.js             (v1.1.0 — access modes: license / open / closed, register key gating, owner bootstrap)
     licenses.test.js            (v1.1.0 paid — LicenseStore: mint, reserve, commit, release, redeem, revoke, expiry, entitlement)
-    dashboard.test.js           (v1.1.0 — landing, three-tab console, vault ids, stealth palette isolation, grayscale CSS, hashed assets)
+    dashboard.test.js           (v1.1.0 - landing, four-tab console, vault ids, stealth palette isolation, grayscale CSS, hashed assets; v1.2.11 premium-motion contract)
     pinonly.test.js             (v1.1.0 — live key extraction + PIN-only engine against the mock)
     flood.autoanswer.test.js    (v1.1.0 — flood auto-answer toggle: API validation, live key path, demo perfect score)
     reactions.test.js           (v1.2.8 — ReactionDirector: budget math, token bucket, backoff, engine/demo wiring)
@@ -436,8 +436,11 @@ v1.1.0 auth gate (see `docs/SECURITY.md`): every `/api/*` route except `/api/hea
 requires the `spectre_session` cookie (or `--no-auth`); missing/invalid sessions get
 `401 { ok:false, error:"sign in required", code:"UNAUTHENTICATED" }`. Mutating
 requests require an `Origin` matching the host (same-origin guard), and a body must
-be `application/json` (else 415). Per-IP rate limits: auth routes 60 / 15 min, console
-API 600 / min, global 1500 / min. When `SPECTRE_TRUST_PROXY=1` (or `RENDER` is set)
+be `application/json` (else 415). Per-IP rate limits: auth routes 60 / 15 min, sign-in
+and register 40 / 5 min, console API 600 / min, global 1500 / min; plus lockout
+5 failures / 15 min per (account, IP), a per-IP failure budget of 20 failures across
+all usernames / 15 min, and a cap of 16 live sessions per account (v1.2.11). When
+`SPECTRE_TRUST_PROXY=1` (or `RENDER` is set)
 Express `trust proxy` is `1` so `req.ip`, the limiters, and the `Secure` cookie read
 the real client behind one proxy hop.
 
@@ -542,8 +545,11 @@ export function isSecureRequest(req); export function clientIp(req)
 
 Storage: `data/users.json` (`{ version: 1, users: [...] }`), scrypt `N=32768 r=8 p=1`,
 16-byte salt, 64-byte key, atomic temp-file + rename with mode `0600`. Sessions live
-in memory only (7-day TTL, 24-hour idle window). `MAX_USERS = 20`; first account is
-`owner`. Lockout: 5 failures → 15 minutes.
+in memory only (7-day TTL, 24-hour idle window, max 16 per account — oldest-seen
+evicted on overflow). `MAX_USERS = 20`; first account is `owner`. Lockout: 5 failures
+→ 15 minutes per (account, IP), plus a 20-failure / 15-minute per-IP budget across all
+usernames (v1.2.11), checked before the per-account lock and recorded synchronously
+before the scrypt await.
 
 ## License contract (v1.1.0 paid)
 
@@ -757,8 +763,14 @@ with shapes triangle, diamond, circle, square; chosen is a dashed white outline,
 correct a solid 3px white outline plus `✓`, wrong/dim drop in opacity.
 Log levels: `ok` bold white, `warn` outlined chip, `err` inverted white chip, `debug` gray.
 Switch: off is black with a gray knob, on is white with a black knob.
-Motion: 150–250ms ease, blinking striped timer under 5s, respect `prefers-reduced-motion`.
-No external fonts, images, or CDNs. Everything local.
+Motion (v1.2.11, restrained): 150–250ms ease transitions on hover/focus; a single
+staggered `rise-in` on landing hero copy and auth card; a one-pass `specimen-sweep`
+sheen on the specimen card; a slow `status-pulse` on the live dot; `panel-in` /
+`modal-in` / `faq-in` on open; scroll-linked `view-rise` for section blocks where
+`animation-timeline: view()` is supported (default visible when not). All decorative
+motion is gated behind `@media (prefers-reduced-motion: no-preference)` and the global
+`prefers-reduced-motion: reduce` rule disables every animation, transition and smooth
+scroll. Blinking striped timer under 5s. No external fonts, images, or CDNs.
 **Disguise palette is the one exception.** `dashboard/stealth.css` carries the Kahoot!
 colours — background `#46178f`, white cards, tiles `#e21b3c` / `#1368ce` / `#d89e00` /
 `#26890c` — and is scoped to the `#stealth` overlay / `body.stealth-on`. The grayscale
@@ -799,4 +811,4 @@ cache miss at both Cloudflare and the browser.
 - Mock Kahoot helper for integration: an HTTP server for `/reserve/session/:pin` (with challenge + token headers) and a WS server for `/cometd/:pin/:sid`; expose `startMockKahoot()` returning `{ url, wsUrl, pin, close(), emit(packet) }`.
 - License fixtures (`tests/licenses.test.js`, `tests/signups.test.js`): temp data dir per test; mint keys with `create()`, assert plaintext never lands in `licenses.json` (hash + prefix only), email-style key formatting, one-shot redeem, reserve/commit/release rollback, revoke by id and prefix, expiry computed from the record's `days`, and `LicenseStore.entitlement` returning inactive for revoked/expired/missing snapshots.
 - Dashboard contract test (`tests/dashboard.test.js`): static assertions over `index.html`, `styles.css`, `stealth.css`, `app.js`, and `server/assets.js` output — landing ids, tab ids, vault ids, grayscale audit applied to `styles.css` only, `__STEALTH_VERSION__` placeholder always replaced, and the stealth meta matching `stealth.js`'s hash.
-- Total suite: **274 tests across 21 suites** (`node --test tests/`). Never hit the real Kahoot network in tests.
+- Total suite: **343 tests across 21 suites** (`node --test tests/`, v1.2.11). Never hit the real Kahoot network in tests.

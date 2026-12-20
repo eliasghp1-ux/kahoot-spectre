@@ -381,3 +381,25 @@ test("owner provisioning: create-account card and admin mint-keys card are wired
   assert.match(css, /@media \(max-width: 900px\) \{[\s\S]*?\.admin-create-form \{ grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\); \}/);
   assert.match(css, /@media \(max-width: 560px\) \{[\s\S]*?\.admin-create-form \{ grid-template-columns: minmax\(0, 1fr\); \}/);
 });
+
+test("premium motion: restrained keyframes, reduced-motion gate, no extra tabs or ids", () => {
+  // The global reduce rule stays intact and zeroes every transition/animation.
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\*, \*::before, \*::after \{ animation-duration: 0\.001ms !important;/);
+  // Decorative loops only run inside a no-preference block.
+  const gateAt = css.indexOf("@media (prefers-reduced-motion: no-preference)");
+  assert.ok(gateAt > 0, "no-preference motion gate exists");
+  const gated = css.slice(gateAt);
+  for (const name of ["rise-in", "view-rise", "panel-in", "faq-in", "specimen-sweep", "status-pulse", "dot-breathe"]) {
+    assert.match(css, new RegExp(`@keyframes ${name} \\{`), `${name} keyframes present`);
+  }
+  assert.match(gated, /\.land-copy > \* \{ animation: rise-in/);
+  assert.match(gated, /\.specimen-bar i::after/);
+  assert.match(gated, /animation-timeline: view\(\)/);
+  assert.match(gated, /scroll-behavior: smooth/);
+  assert.match(css, /\.panel\.active \{ animation: panel-in/);
+  assert.match(css, /\.specimen:hover \{ transform: translate\(-2px, -2px\)/);
+  assert.match(css, /\.price-col:hover \{ transform: translateY\(-4px\)/);
+  // The pass adds no tabs, panels, or inline script surface.
+  assert.equal((html.match(/data-panel-tab=/g) || []).length, 4, "still four console tabs");
+  assert.equal((html.match(/class="panel[ "]/g) || []).length, 4, "still four panels");
+});

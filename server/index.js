@@ -33,7 +33,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DASHBOARD = path.join(ROOT, "dashboard");
 const DATA = resolveDataDir(ROOT);
-const VERSION = "1.2.10";
+const VERSION = "1.2.11";
 
 const argv = process.argv.slice(2);
 const demoMode = argv.includes("--demo");
@@ -150,6 +150,9 @@ const adminHub = {
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", trustProxy);
+// Flat query parsing: nested `a[b]=c` objects have no consumer in this API and are a
+// classic parameter-pollution vector.
+app.set("query parser", "simple");
 
 app.use(securityHeaders());
 app.use(createRateLimiter({ windowMs: 60 * 1000, max: 1500, name: "global", message: "too many requests — slow down" }));
@@ -173,6 +176,15 @@ const authLimiter = createRateLimiter({
   message: "too many auth requests — wait a few minutes",
 });
 const apiLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 600, name: "api" });
+// Credential endpoints get their own tighter bucket on top of the router-wide auth limiter.
+const loginLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 40,
+  name: "login",
+  message: "too many sign-in attempts — wait a few minutes",
+});
+app.use("/api/auth/login", loginLimiter);
+app.use("/api/auth/register", loginLimiter);
 
 app.use(
   "/api/auth",
@@ -262,6 +274,11 @@ app.use((error, _req, res, _next) => {
 /* -------------------------------------------------------------------- ws */
 
 const server = createServer(app);
+// Bound slow/oversized requests at the socket layer: a client that dribbles headers or
+// holds a half-sent body is cut loose instead of pinning a connection indefinitely.
+server.headersTimeout = 15_000;
+server.requestTimeout = 30_000;
+server.maxHeadersCount = 100;
 const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 64 * 1024 });
 
 /**

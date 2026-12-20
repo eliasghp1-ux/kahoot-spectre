@@ -51,6 +51,11 @@ const SESSION_IDLE_MS = 24 * 60 * 60 * 1000;
 const LOCKOUT_THRESHOLD = 5;
 const LOCKOUT_MS = 15 * 60 * 1000;
 const MAX_TOKEN_LENGTH = 128;
+/** Failed logins tolerated per source IP across ALL usernames before the IP is parked. */
+export const IP_FAILURE_THRESHOLD = 20;
+export const IP_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+/** Concurrent live sessions kept per account; older ones are evicted first. */
+export const MAX_SESSIONS_PER_USER = 16;
 
 /** A dummy salt keeps failed lookups spending the same scrypt time as real ones. */
 const DUMMY_SALT = randomBytes(SALT_BYTES);
@@ -207,6 +212,8 @@ export class AuthStore {
   #sessions = new Map();
   /** @type {Map<string, {fails:number, until:number}>} */
   #lockouts = new Map();
+  /** @type {Map<string, {fails:number, resetAt:number}>} per-IP failed logins across usernames */
+  #ipFailures = new Map();
   /** True when users.json existed but could not be read/parsed: boot continues, sign-ups stay closed. */
   #degraded = false;
   /** @type {Promise<void>} */
@@ -628,11 +635,27 @@ export class AuthStore {
     const handle = normalizeUsername(username);
     const secret = typeof password === "string" ? password : "";
 
+    // Per-IP failure budget across ALL usernames: the (account, IP) lock above stops
+    // guessing one handle, but an attacker rotating usernames from one address would
+    // otherwise never trip it. Only failures spend this budget; a successful sign-in
+    // clears it for that address.
+    const ipKey = String(ip || "").slice(0, 64);
+    const ipEntry = this.#ipFailures.get(ipKey);
+    if (ipEntry && ipEntry.resetAt > Date.now() && ipEntry.fails >= IP_FAILURE_THRESHOLD) {
+      const seconds = Math.ceil((ipEntry.resetAt - Date.now()) / 1000);
+      throw new AuthError(429, `too many failed attempts — try again in ${seconds}s`, "LOCKED");
+    }
+    const ipFails = ipEntry && ipEntry.resetAt > Date.now() ? ipEntry.fails + 1 : 1;
+    this.#ipFailures.set(ipKey, {
+      fails: ipFails,
+      resetAt: ipEntry && ipEntry.resetAt > Date.now() ? ipEntry.resetAt : Date.now() + IP_FAILURE_WINDOW_MS,
+    });
+
     // Lockout is keyed per (account, source IP): five bad guesses from an attacker's
     // address lock that address out, not the real owner sitting at another one.
     // Cap the account component of the lock key: an attacker-supplied 200 KB username must
     // not become a 200 KB Map key per request.
-    const lockKey = `${handle.slice(0, 64)}|${String(ip || "").slice(0, 64)}`;
+    const lockKey = `${handle.slice(0, 64)}|${ipKey}`;
     const lock = this.#lockouts.get(lockKey);
     if (lock && lock.until > Date.now()) {
       const seconds = Math.ceil((lock.until - Date.now()) / 1000);
@@ -671,6 +694,7 @@ export class AuthStore {
     }
 
     this.#lockouts.delete(lockKey);
+    this.#ipFailures.delete(ipKey);
     user.lastLoginAt = new Date().toISOString();
     await this.#save();
     return { user: this.publicUser(user), session: this.createSession(user.id, { ip, userAgent }) };
@@ -678,8 +702,13 @@ export class AuthStore {
 
   /** Drop expired lockout entries once the map grows past a sane ceiling. */
   #pruneLockouts() {
-    if (this.#lockouts.size <= 4096) return;
     const now = Date.now();
+    if (this.#ipFailures.size > 4096) {
+      for (const [key, entry] of this.#ipFailures) {
+        if (!(entry.resetAt > now)) this.#ipFailures.delete(key);
+      }
+    }
+    if (this.#lockouts.size <= 4096) return;
     for (const [key, entry] of this.#lockouts) {
       if (!(entry.until > now)) this.#lockouts.delete(key);
     }
@@ -694,6 +723,18 @@ export class AuthStore {
   createSession(userId, { ip = "", userAgent = "" } = {}) {
     const token = randomBytes(SESSION_BYTES).toString("base64url");
     const now = Date.now();
+    // Cap concurrent sessions per account: a leaked password replayed from many clients
+    // cannot keep an unbounded fleet of live sessions; the oldest idle one is evicted.
+    const owned = [];
+    for (const [key, session] of this.#sessions) {
+      if (session.userId === userId) owned.push([key, session]);
+    }
+    if (owned.length >= MAX_SESSIONS_PER_USER) {
+      owned.sort((left, right) => left[1].lastSeen - right[1].lastSeen);
+      for (const [key] of owned.slice(0, owned.length - MAX_SESSIONS_PER_USER + 1)) {
+        this.#sessions.delete(key);
+      }
+    }
     this.#sessions.set(hashToken(token), {
       userId,
       createdAt: now,

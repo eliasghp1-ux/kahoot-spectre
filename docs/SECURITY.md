@@ -1,6 +1,6 @@
 # SPECTRE — Security Review (kahoothack.cv)
 
-Scope: the local console (`server/`, `dashboard/`, `cli.js`) as shipped in v1.1.0,
+Scope: the local console (`server/`, `dashboard/`, `cli.js`) as shipped in v1.2.11,
 published as **kahoothack.cv**.
 SPECTRE is a single-process, local-first tool that binds `127.0.0.1:4242` by default.
 Auth is on by default; `--no-auth` / `SPECTRE_AUTH=off` is the explicit local-trust
@@ -17,7 +17,7 @@ escape hatch and removes the gate entirely.
 | Local account passwords | `data/users.json` on disk | scrypt hashes, 16-byte per-account salt, `0600` file, atomic writes |
 | Session tokens | Cookie `spectre_session` | Random 32-byte token, `HttpOnly` + `SameSite=Strict`, only SHA-256 stored server-side, in memory only |
 | Cross-site requests from a browser visiting another page | Loopback port | `SameSite=Strict`, same-origin guard, JSON-only bodies, `Origin` check on WebSocket, no CORS headers |
-| Brute force / runaway clients | Sign-in + API | Per-IP fixed-window rate limits + per-username lockout |
+| Brute force / runaway clients | Sign-in + API | Per-IP fixed-window rate limits, per-(account, IP) lockout (5/15 min), per-IP failure budget across all usernames (20/15 min), session cap 16 per account |
 | Report file paths | `reports/` | PIN segment sanitized; resolved path asserted to stay inside the reports directory |
 
 Out of scope by design: HTTPS termination (see §4), multi-process clustering
@@ -61,6 +61,12 @@ processes running as the same OS user.
 - Lockout: 5 failed sign-ins for a username arm a 15-minute lock (`429 LOCKED`);
   a successful sign-in clears the counter. Lockout state is in-memory and clears on
   restart.
+- **Per-IP failure budget (v1.2.11).** The (account, IP) lock above stops guessing one
+  handle; a second counter closes the username-rotation bypass: 20 failed sign-ins
+  from one address across *any* usernames park that address for 15 minutes
+  (`429 LOCKED`). Only failures spend the budget — a successful sign-in clears it —
+  and a legitimate operator on another address is never affected by an attacker's
+  failures.
 - A corrupt `users.json` is renamed to `users.json.corrupt-<timestamp>` and the
   server boots with zero accounts rather than crashing; malformed user records are
   dropped with a warning. Garbage in the file cannot mint a session or crash boot.
@@ -72,6 +78,10 @@ processes running as the same OS user.
   never logged.
 - Lifetime: 7-day absolute TTL, 24-hour sliding idle window; expired sessions are
   dropped opportunistically on use and by a 10-minute sweep (`unref`'d).
+- **Per-account session cap (v1.2.11).** An account holds at most `MAX_SESSIONS_PER_USER = 16`
+  live sessions; minting a new one evicts the least-recently-seen session for that account,
+  so a stolen password cannot pile up an unbounded session table or hide among hundreds of
+  tokens. The newest session always stays valid.
 - `POST /api/auth/logout` deletes the one session and clears the cookie.
   `POST /api/auth/password` verifies the current password, revokes **every** session
   for the account (`logoutAll`), then mints a fresh session for the calling browser.
@@ -119,16 +129,22 @@ processes running as the same OS user.
 Sent on every response:
 
 - `Content-Security-Policy`:
-  `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'`
+  `default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'none'; object-src 'none'; frame-src 'none'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'`
   - No inline `<script>` anywhere; all dashboard JS is same-origin ES modules.
+    `script-src-attr 'none'` additionally refuses inline event handlers (`onclick=…`)
+    even if markup ever regressed.
   - `style-src 'unsafe-inline'` is required because the controller writes inline
     widths/transforms for charts and the progress bar. Script injection is still
     blocked by `script-src 'self'`.
+  - Over TLS the policy also carries `upgrade-insecure-requests`.
 - `X-Content-Type-Options: nosniff`
 - `X-Frame-Options: DENY` and `frame-ancestors 'none'` (no clickjacking)
+- `X-XSS-Protection: 0` (disables the legacy, buggy auditor in old engines; CSP is the real control)
 - `Referrer-Policy: no-referrer`
 - `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()`
 - `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`
+- `Origin-Agent-Cluster: ?1` (keeps the console in its own agent cluster)
+- `X-DNS-Prefetch-Control: off`
 - `X-Permitted-Cross-Domain-Policies: none`
 - `Strict-Transport-Security` over TLS (see §4)
 
@@ -165,11 +181,18 @@ reads are not allowed.
 |---|---|---|---|---|
 | Global (`/*`) | 1 min | 1500 | client IP | `429` — "too many requests — slow down" |
 | Auth routes (`/api/auth/*`) | 15 min | 60 | client IP | `429` with `Retry-After` |
+| Sign-in / register (`/api/auth/login`, `/api/auth/register`) | 5 min | 40 | client IP | `429` — "too many sign-in attempts — wait a few minutes" |
 | Console API (`/api/*`) | 1 min | 600 | client IP | `429` with `Retry-After` |
-| Per-username lockout | 15 min | 5 failures | normalized username | `429 LOCKED` with seconds remaining |
+| Per-username lockout | 15 min | 5 failures | normalized username + IP | `429 LOCKED` with seconds remaining |
+| Per-IP failure budget | 15 min | 20 failures | client IP (all usernames) | `429 LOCKED` with seconds remaining |
 
 The limiters are in-memory fixed windows, expose `RateLimit-Limit`,
 `RateLimit-Remaining`, `RateLimit-Reset`, and sweep dead buckets above 4096 keys.
+The per-IP failure budget is checked before the per-(account, IP) lockout and its
+failure is recorded synchronously before the scrypt derivation is awaited, so a
+parallel burst of guesses cannot race past the counter. A successful sign-in clears
+the address's budget. The dedicated sign-in/register limiter (40 / 5 min) caps the
+request rate before any password hashing happens.
 Without `SPECTRE_TRUST_PROXY=1` / `RENDER`, `trust proxy` is off and a deployment
 behind a local reverse proxy sees all clients as the proxy's loopback IP and shares
 one bucket; with it on, the client IP is read from one proxy hop's
@@ -221,7 +244,8 @@ one bucket; with it on, the client IP is read from one proxy hop's
   gate returns to sign-in mode (not register mode) once any account exists.
 - The signed-out **landing** (`#landing`) is static markup with no third-party
   assets; the auth card is embedded in its hero. Signed in, the console shell is
-  three tabs (`play`, `bots`, `system`) over the same panel ids the tests pin.
+  four tabs (`play`, `bots`, `system`, and the owner-only `admin`) over the same panel
+  ids the tests pin.
 - The **disguise** (`dashboard/stealth.js` + `stealth.css`) builds its overlay with
   fixed DOM nodes and `textContent` from the snapshot; its colours live only in
   `stealth.css` under `#stealth` / `body.stealth-on`, so `styles.css` stays strictly
@@ -230,7 +254,12 @@ one bucket; with it on, the client IP is read from one proxy hop's
 
 ## 10. Verification performed
 
-- `node --test tests/` — **274 pass, 0 fail (21 suites)**, including 9 auth-store tests
+- `node --test tests/` — **343 pass, 0 fail (21 suites)** at v1.2.11, including
+  `tests/hardening.test.js` (per-IP failed-login budget across rotating usernames,
+  per-account session cap, and the hardened header set: CSP `script-src-attr 'none'`
+  + `frame-src 'none'` + `manifest-src 'self'`, `X-XSS-Protection: 0`,
+  `Origin-Agent-Cluster: ?1`, `X-DNS-Prefetch-Control: off`, HSTS and
+  `upgrade-insecure-requests` only over TLS). Also 9 auth-store tests
   (`tests/auth.test.js`): owner assignment and secret-free public projection,
   username/password validation, duplicate registration, login verification with
   distinct session minting, five-failure lockout, profile-prefs persistence,
@@ -279,8 +308,8 @@ one bucket; with it on, the client IP is read from one proxy hop's
    server process.
 3. **No recovery flow.** There is no email reset; the owner resets a forgotten
    password by stopping the server and deleting `data/users.json` (all accounts are
-   removed). Lockouts are in memory and clear on restart; the per-IP auth limiter
-   remains the network-level bound.
+   removed). Lockouts and the per-IP failure budget are in memory and clear on restart;
+   the per-IP auth limiter remains the network-level bound.
 4. **Sign-ups are gated by the owner's key vault** (default `license` mode), so a
    reachable console — loopback or a public tunnel — accepts no new account without a
    key the owner minted. `SPECTRE_ACCESS=closed` refuses all later sign-ups, and

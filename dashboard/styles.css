@@ -1214,3 +1214,178 @@ body.auth-locked :focus-visible { outline-color: #111111; }
   .lic-row { grid-template-columns: minmax(0, 1fr) auto auto; }
   .lic-row .lic-plan, .lic-row .lic-who { display: none; }
 }
+
+/* ── premium polish + restrained motion ────────────────────────────────
+   Grayscale only (same r=g=b rule as the rest of the sheet). Every loop and
+   entrance is gated behind prefers-reduced-motion: no-preference; the global
+   reduce block above still zeroes every transition as a second safety net. */
+
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes view-rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes faq-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes specimen-sweep {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(520%); }
+}
+@keyframes status-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(250, 250, 250, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(250, 250, 250, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(250, 250, 250, 0); }
+}
+@keyframes dot-breathe {
+  0%, 100% { box-shadow: 0 0 10px rgba(255, 255, 255, 0.75); }
+  50% { box-shadow: 0 0 4px rgba(255, 255, 255, 0.35); }
+}
+
+/* surfaces: a faint top-light wash so paper and black both read lit, not flat */
+.landing {
+  background-image: radial-gradient(1100px 420px at 82% -8%, rgba(17, 17, 17, 0.07), rgba(17, 17, 17, 0) 70%);
+  background-repeat: no-repeat;
+}
+.app {
+  background-image: radial-gradient(900px 380px at 50% -12%, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 70%);
+  background-repeat: no-repeat;
+}
+
+/* landing nav + links */
+.land-links a { transition: color 0.18s ease, border-color 0.18s ease; }
+
+/* landing buttons: micro-lift + one-pass sheen on hover */
+.landing .btn {
+  position: relative;
+  overflow: hidden;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+.landing .btn::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 40%;
+  background: linear-gradient(100deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.22) 50%, rgba(255, 255, 255, 0) 100%);
+  transform: skewX(-18deg);
+  transition: left 0.55s ease;
+  pointer-events: none;
+}
+.landing .btn-line::after,
+.landing .btn-paper::after,
+.landing .btn-line-inv::after {
+  background: linear-gradient(100deg, rgba(17, 17, 17, 0) 0%, rgba(17, 17, 17, 0.1) 50%, rgba(17, 17, 17, 0) 100%);
+}
+.landing .btn:not(:disabled):hover { transform: translateY(-1px); box-shadow: 0 10px 20px -12px rgba(17, 17, 17, 0.6); }
+.landing .btn:not(:disabled):hover::after { left: 130%; }
+.landing .btn:active:not(:disabled) { transform: translateY(0); box-shadow: none; }
+.landing .btn-line-inv:not(:disabled):hover { box-shadow: 0 10px 22px -12px rgba(0, 0, 0, 0.9); }
+
+/* specimen slip: lift + progress-bar sweep */
+.specimen { transition: transform 0.25s ease, box-shadow 0.25s ease; }
+.specimen:hover { transform: translate(-2px, -2px); box-shadow: 10px 10px 0 #111111; }
+.specimen-bar { position: relative; overflow: hidden; }
+.specimen-bar i { position: relative; overflow: hidden; }
+
+/* worksheet rows: number nudges on hover */
+.step-n { transition: transform 0.2s ease; }
+.step-row:hover .step-n { transform: translateX(4px); }
+
+/* feature index: rows slide in slightly while they invert */
+.index-list li { transition: background 0.18s ease, color 0.18s ease, padding-left 0.2s ease; }
+.index-list li:hover { padding-left: 16px; }
+
+/* price sheet: column lift, featured gets the deeper shadow */
+.price-col { transition: transform 0.22s ease, box-shadow 0.22s ease, background 0.22s ease; }
+.price-col:hover { transform: translateY(-4px); box-shadow: 0 22px 40px -26px rgba(17, 17, 17, 0.55); position: relative; z-index: 1; }
+.price-col-featured:hover { box-shadow: 0 24px 44px -22px rgba(17, 17, 17, 0.8); }
+.price-flag { background-image: linear-gradient(90deg, #fafafa 0%, #dcdcdc 50%, #fafafa 100%); background-size: 200% 100%; }
+
+/* faq: answer eases in when a row opens */
+.land-faq summary { transition: color 0.18s ease; }
+.land-faq[open] p { animation: faq-in 0.22s ease both; }
+
+/* access card: focus lifts the offset shadow a notch */
+.auth-box { transition: box-shadow 0.25s ease; }
+.auth-box:focus-within { box-shadow: 10px 10px 0 #111111; }
+.auth-tab { transition: background 0.18s ease, color 0.18s ease; }
+
+/* console: cards, tabs, panels, rows */
+.btn { transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease; }
+.btn:not(:disabled):hover { transform: translateY(-1px); }
+.card { transition: border-color 0.2s ease, box-shadow 0.2s ease; }
+.card:hover { border-color: var(--line-strong); }
+.card:focus-within { border-color: var(--line-strong); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06); }
+.console-tab { transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.12s ease; }
+.console-tab:active { transform: translateY(1px); }
+.panel.active { animation: panel-in 0.24s cubic-bezier(0.22, 0.8, 0.2, 1) both; }
+.stat, .lic-row, .user-row, .bot-row, .referral-row, .admin-row { transition: border-color 0.15s ease, background 0.15s ease; }
+.lic-row:hover, .user-row:hover, .bot-row:hover, .referral-row:hover, .admin-row:hover, .stat:hover { border-color: var(--line-strong); }
+.modal { animation: fade-in 0.15s ease both; }
+.modal-card { animation: modal-in 0.2s cubic-bezier(0.22, 0.8, 0.2, 1) both; }
+.announce { animation: rise-in 0.22s ease both; }
+
+/* entrance + loop choreography — only when the operator has not asked for less motion */
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; scroll-padding-top: 64px; }
+  .land-copy > * { animation: rise-in 0.6s cubic-bezier(0.22, 0.8, 0.2, 1) both; }
+  .land-copy > *:nth-child(2) { animation-delay: 0.06s; }
+  .land-copy > *:nth-child(3) { animation-delay: 0.11s; }
+  .land-copy > *:nth-child(4) { animation-delay: 0.16s; }
+  .land-copy > *:nth-child(5) { animation-delay: 0.21s; }
+  .land-copy > *:nth-child(6) { animation-delay: 0.26s; }
+  .land-hero > .auth-screen { animation: rise-in 0.7s cubic-bezier(0.22, 0.8, 0.2, 1) 0.12s both; }
+  .specimen-bar i::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 20%;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0));
+    animation: specimen-sweep 3.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  .land-status::before { animation: status-pulse 2.8s ease-out infinite; }
+  .dot[data-state="online"] { animation: dot-breathe 2.6s ease-in-out infinite; }
+  .price-flag { animation: flag-sheen 4.5s linear infinite; }
+}
+@keyframes flag-sheen {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+/* scroll-linked reveal: sections ease up as they enter the viewport (CSS only,
+   browsers without view() timelines simply show the content at rest) */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .steps li,
+    .index-list li,
+    .price-sheet,
+    .after-pay,
+    .faq-list,
+    .land-close-h2,
+    .land-close-cta {
+      animation: view-rise linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 30%;
+    }
+  }
+}

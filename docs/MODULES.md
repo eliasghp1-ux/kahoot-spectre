@@ -18,8 +18,8 @@ Two kinds of thing live under the word "module":
 
 The paid-product layer (hosted mode) adds three operator-facing subsystems that are not
 state modules: the **owner license vault** (`server/licenses.js`, `/api/admin/licenses*`,
-`#licenses-card`), the **landing + three-tab console** (`#landing`, `#console-tabs`,
-panels `play` / `bots` / `system`), and the **disguise** (`dashboard/stealth.js` +
+`#licenses-card`), the **landing + four-tab console** (`#landing`, `#console-tabs`,
+panels `play` / `bots` / `system` / owner-only `admin`), and the **disguise** (`dashboard/stealth.js` +
 `stealth.css`, toggled by `#stealth-btn`). They are documented in sections 14–16.
 
 Toggle defaults:
@@ -562,16 +562,39 @@ plan list (`syncAdminPlanSelects`).
 ## 15. Landing + console shell
 
 **Does.** Gives the signed-out visitor a product page and the signed-in operator a compact
-three-tab console.
+four-tab console (`play`, `bots`, `system`, owner-only `admin`).
+
+**Premium motion (v1.2.11).** `dashboard/styles.css` closes with one restrained motion
+block: `rise-in` stagger on the hero copy and auth card, a one-pass sheen on buttons and
+the pricing flag, a slow specimen sweep, a breathing online dot, hover lifts on buttons /
+pricing columns / specimen / steps, `panel-in` entrance on the active console panel, and
+scroll-linked `view-rise` on section blocks under `@supports (animation-timeline: view())`.
+Every animation is gated behind `@media (prefers-reduced-motion: no-preference)` (the
+global reduce rule earlier in the file kills all animation/transition outright), the
+palette stays strictly grayscale (r === g === b), and no new tabs, ids, scripts or
+dependencies were added — asserted by `tests/dashboard.test.js`.
 
 - `#landing` renders while `body.auth-locked` (signed out); `#auth-screen` sits in its hero
   (login / register tabs, license field when required). `#landing-enter` and `#have-key-link`
   call `focusAccess()` → scroll the auth card into view and focus `#auth-username`.
-- Signed in, `#console-tabs` switches `.panel[data-panel="play|bots|system"]`:
+- Signed in, `#console-tabs` switches `.panel[data-panel="play|bots|system|admin"]`:
   `play` = lock on / main / question / flooder / log; `bots` = flooder roster + reaction feed;
-  `system` = modules, settings, oracle, recon, owner vault, account.
+  `system` = modules, settings, oracle, recon, owner vault, account; `admin` = owner
+  provisioning + key mint cards (owner only, `hidden` for operators).
 - `setPanel(name, { focus })` flips the active tab (`aria-selected`), `hidden`, and
-  `location.hash` (`#play` / `#bots` / `#system`); `wireTabs()` applies an initial hash.
+  `location.hash` (`#play` / `#bots` / `#system` / `#admin`); `wireTabs()` applies an
+  initial hash. The fourth tab `admin` is owner-only and starts `hidden`.
+- **Premium motion (v1.2.11, CSS only).** `dashboard/styles.css` ends with one motion
+  block: keyframes `rise-in`, `view-rise`, `fade-in`, `panel-in`, `modal-in`, `faq-in`,
+  `specimen-sweep`, `status-pulse`, `dot-breathe`, `flag-sheen`; hover/focus lifts on
+  buttons, specimen, step numbers, index rows, pricing columns, FAQ, auth box and
+  console rows. Every decorative animation sits inside
+  `@media (prefers-reduced-motion: no-preference)`; the scroll-linked `view-rise`
+  block is additionally inside `@supports (animation-timeline: view())` so browsers
+  without scroll timelines show the content at rest. The existing global
+  `prefers-reduced-motion: reduce` rule still kills all animation/transition/smooth
+  scroll. `styles.css` stays strictly grayscale; `tests/dashboard.test.js` asserts the
+  keyframes, the reduced-motion gate, and that the pass added no tabs or ids.
 - The old sidebar views, command palette, and tutorial dialog were removed. All ids the tests
   rely on are listed in `ARCHITECTURE.md` → DOM contract.
 
@@ -629,7 +652,11 @@ sha-aware push, 409 retry, and the store hooks.
 `SPECTRE_SIGNUPS=open` (legacy alias), `SPECTRE_AUTH=off` (`--no-auth`), `SPECTRE_DATA`,
 `SPECTRE_HOST`, `SPECTRE_PORT` (`PORT` honoured). `data/` holds `users.json` and
 `licenses.json`; sessions are in-memory and reset on restart. Rate limits: global 1500/min,
-auth routes 60/15 min per IP (plus lockout 5 failures → 15 min), console API 600/min.
+auth routes 60/15 min per IP, sign-in/register 40/5 min per IP, console API 600/min,
+per-(account, IP) lockout 5 failures → 15 min, per-IP failure budget 20 failures across
+all usernames → 15 min, session cap 16 per account. Server socket bounds (v1.2.11):
+`headersTimeout` 15 s, `requestTimeout` 30 s, `maxHeadersCount` 100, and the query parser
+is `simple` (no nested-object query strings).
 
 **State mirror (`server/state-sync.js`).** Hosts with an ephemeral filesystem (Render free plan,
 containers without a volume) lose `users.json` and `licenses.json` on every restart. Set

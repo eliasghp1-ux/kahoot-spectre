@@ -41,31 +41,40 @@ export function isSecureRequest(req) {
  * @returns {import("express").RequestHandler}
  */
 export function securityHeaders({ secure = false } = {}) {
-  const csp = [
+  const base = [
     "default-src 'self'",
     "script-src 'self'",
+    "script-src-attr 'none'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "connect-src 'self' ws: wss:",
     "media-src 'none'",
     "object-src 'none'",
+    "frame-src 'none'",
+    "manifest-src 'self'",
     "base-uri 'none'",
     "form-action 'self'",
     "frame-ancestors 'none'",
     "worker-src 'none'",
-  ].join("; ");
+  ];
 
   return function applySecurityHeaders(req, res, next) {
-    res.setHeader("Content-Security-Policy", csp);
+    const https = secure || isSecureRequest(req);
+    // `upgrade-insecure-requests` is only safe to advertise on a TLS-terminated origin;
+    // localhost HTTP development would otherwise be upgraded into a dead connection.
+    res.setHeader("Content-Security-Policy", (https ? [...base, "upgrade-insecure-requests"] : base).join("; "));
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("X-XSS-Protection", "0");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
     res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+    res.setHeader("Origin-Agent-Cluster", "?1");
+    res.setHeader("X-DNS-Prefetch-Control", "off");
     res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
-    if (secure || isSecureRequest(req)) {
+    if (https) {
       res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     }
     next();
