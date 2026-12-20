@@ -3,7 +3,7 @@
 
 import { Router } from "express";
 
-import { LICENSE_PLANS } from "./licenses.js";
+import { LICENSE_PLANS, LicenseStore } from "./licenses.js";
 
 /**
  * Route table. Every entry is served as `/api<path>` and as `<path>`, so the router
@@ -35,6 +35,20 @@ import { LICENSE_PLANS } from "./licenses.js";
  *   POST /api/admin/licenses/revoke { id? | prefix? }               → { license }
  *   GET  /api/admin/orders                                          → { orders, stats, enabled }
  *   GET  /api/admin/pay-health                                      → { checks }
+ *   GET  /api/announcements                                         → { announcements }
+ *   GET  /api/admin/announcements                                   → { announcements, latest }
+ *   POST /api/admin/announcements   { text, level? }                → { announcement }
+ *   POST /api/admin/announcements/clear                             → { cleared }
+ *   DELETE /api/admin/announcements/:id                             → { announcement }
+ *   GET  /api/admin/users                                           → { users, stats }
+ *   POST /api/admin/users/ban       { id, reason? }                 → { user, kicked }
+ *   POST /api/admin/users/unban     { id }                          → { user }
+ *   POST /api/admin/users/kick      { id }                          → { kicked }
+ *   POST /api/admin/users/delete    { id }                          → { deleted, kicked }
+ *   POST /api/admin/users/role      { id, role }                    → { user }
+ *   POST /api/admin/users/password  { id, password }                → { user }
+ *   POST /api/admin/users/license   { id, plan, days? }             → { user }
+ *   POST /api/admin/users/revoke-license { id }                     → { user }
  */
 
 /** Module keys accepted by `POST /api/modules` (mirrors `state.modules`). */
@@ -522,7 +536,7 @@ function resolveStoppedCount(result, beforeBots, afterBots) {
  * @param {{store: {get: Function, patch: Function, set: Function}, engine: Record<string, any>, config: Record<string, any>}} deps
  * @returns {import("express").Router}
  */
-export function createRouter({ store, engine, config, licenses = null, auth = null, access = "closed", payments = null } = {}) {
+export function createRouter({ store, engine, config, licenses = null, auth = null, access = "closed", payments = null, announcements = null, adminHub = null } = {}) {
   if (!store || typeof store.get !== "function") {
     throw new TypeError("createRouter requires a store with get()");
   }
@@ -947,6 +961,232 @@ export function createRouter({ store, engine, config, licenses = null, auth = nu
         return;
       }
       respondOk(res, { checks: await payments.probe() });
+    }),
+  );
+
+  /* --------------------------------------------------- owner: broadcasts */
+
+  const requireAnnouncements = () => {
+    if (!announcements) throw new RequestError(409, "announcement store is not enabled on this instance");
+    return announcements;
+  };
+
+  /** Latest announcements, readable by every signed-in operator (behind the /api auth gate). */
+  router.get(
+    apiPaths("/announcements"),
+    wrap((_req, res) => {
+      respondOk(res, { announcements: announcements ? announcements.list() : [] });
+    }),
+  );
+
+  router.get(
+    apiPaths("/admin/announcements"),
+    wrap((req, res) => {
+      requireOwner(req);
+      const store_ = requireAnnouncements();
+      respondOk(res, { announcements: store_.list(), latest: store_.latest() });
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/announcements"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const store_ = requireAnnouncements();
+      const body = readBody(req);
+      const item = await store_.publish({
+        text: body.text,
+        level: body.level,
+        by: req.user?.username || "owner",
+      });
+      // Live sockets see it at once; history is what a reload or late login reads.
+      if (typeof adminHub?.broadcastAnnouncement === "function") adminHub.broadcastAnnouncement(item);
+      respondOk(res, { announcement: item }, 201);
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/announcements/clear"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const store_ = requireAnnouncements();
+      const cleared = await store_.clear();
+      respondOk(res, { cleared });
+    }),
+  );
+
+  router.delete(
+    apiPaths("/admin/announcements/:id"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const store_ = requireAnnouncements();
+      const removed = await store_.remove(String(req.params.id || ""));
+      respondOk(res, { announcement: removed });
+    }),
+  );
+
+  /* ----------------------------------------------------- owner: accounts */
+
+  const requireAccounts = () => {
+    if (!auth) throw new RequestError(409, "account store is not enabled on this instance");
+    return auth;
+  };
+
+  /** Ids with a live socket right now; empty when the router runs without a socket hub. */
+  const onlineIds = () => {
+    const ids = typeof adminHub?.onlineUserIds === "function" ? adminHub.onlineUserIds() : [];
+    return new Set(Array.isArray(ids) ? ids : []);
+  };
+
+  const findAccount = (id) => {
+    const account = auth.findById(id);
+    if (!account) throw new RequestError(404, "account not found");
+    return account;
+  };
+
+  router.get(
+    apiPaths("/admin/users"),
+    wrap((req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const online = onlineIds();
+      const users = accounts.listUsers().map((user) => ({ ...user, online: online.has(user.id) }));
+      const stats = {
+        total: users.length,
+        owners: users.filter((user) => user.role === "owner").length,
+        banned: users.filter((user) => user.banned === true).length,
+        online: users.filter((user) => user.online).length,
+        activeLicenses: users.filter((user) => LicenseStore.entitlement(user).active).length,
+      };
+      respondOk(res, { users, stats });
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/users/ban"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const body = readBody(req);
+      const id = requireString(body.id, "id", { min: 1, max: 64 });
+      const target = findAccount(id);
+      if (req.user?.id === id) throw new RequestError(400, "you cannot ban your own account");
+      if (target.role === "owner") throw new RequestError(400, "demote the owner before banning");
+      const reason = body.reason === undefined || body.reason === null ? "" : requireString(body.reason, "reason", { min: 0, max: 200 });
+      const user = await accounts.ban(id, { reason, by: req.user?.username || "owner" });
+      const kicked = typeof adminHub?.kickUser === "function" ? adminHub.kickUser(id, "banned by owner") : 0;
+      respondOk(res, { user, kicked });
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/users/unban"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const body = readBody(req);
+      const id = requireString(body.id, "id", { min: 1, max: 64 });
+      findAccount(id);
+      const user = await accounts.unban(id);
+      respondOk(res, { user });
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/users/kick"),
+    wrap((req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const body = readBody(req);
+      const id = requireString(body.id, "id", { min: 1, max: 64 });
+      findAccount(id);
+      const kicked = typeof adminHub?.kickUser === "function" ? adminHub.kickUser(id, "kicked by owner") : 0;
+      respondOk(res, { kicked });
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/users/role"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const body = readBody(req);
+      const id = requireString(body.id, "id", { min: 1, max: 64 });
+      const role = requireString(body.role, "role", { min: 1, max: 16 });
+      findAccount(id);
+      if (req.user?.id === id) throw new RequestError(400, "you cannot change your own role");
+      const user = await accounts.setRole(id, role);
+      respondOk(res, { user });
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/users/password"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const body = readBody(req);
+      const id = requireString(body.id, "id", { min: 1, max: 64 });
+      findAccount(id);
+      if (req.user?.id === id) throw new RequestError(400, "use account settings to change your own password");
+      const user = await accounts.adminSetPassword(id, body.password);
+      const kicked = typeof adminHub?.kickUser === "function" ? adminHub.kickUser(id, "password reset by owner") : 0;
+      respondOk(res, { user, kicked });
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/users/license"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const body = readBody(req);
+      const id = requireString(body.id, "id", { min: 1, max: 64 });
+      findAccount(id);
+      const planId = requireString(body.plan, "plan", { min: 1, max: 24 });
+      const plan = LICENSE_PLANS[planId];
+      if (!plan) throw new RequestError(400, `plan must be one of ${Object.keys(LICENSE_PLANS).join(", ")}`);
+      const days =
+        plan.days === null
+          ? null
+          : body.days === undefined || body.days === null
+            ? plan.days
+            : requireInteger(body.days, "days", { min: 1, max: 3650 });
+      const expiresAt = days === null ? null : new Date(Date.now() + days * 86_400_000).toISOString();
+      const user = await accounts.setLicense(id, { plan: plan.id, days, expiresAt, keyPrefix: "admin-grant", revoked: false });
+      respondOk(res, { user });
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/users/revoke-license"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const body = readBody(req);
+      const id = requireString(body.id, "id", { min: 1, max: 64 });
+      const target = findAccount(id);
+      if (!target.license) throw new RequestError(400, "that account has no license to revoke");
+      const user = await accounts.setLicense(id, { ...target.license, revoked: true });
+      const kicked = typeof adminHub?.kickUser === "function" ? adminHub.kickUser(id, "license revoked by owner") : 0;
+      respondOk(res, { user, kicked });
+    }),
+  );
+
+  router.post(
+    apiPaths("/admin/users/delete"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const body = readBody(req);
+      const id = requireString(body.id, "id", { min: 1, max: 64 });
+      const target = findAccount(id);
+      if (req.user?.id === id) throw new RequestError(400, "you cannot delete your own account");
+      if (target.role === "owner") throw new RequestError(400, "demote the owner before deleting");
+      const kicked = typeof adminHub?.kickUser === "function" ? adminHub.kickUser(id, "account removed by owner") : 0;
+      const deleted = await accounts.removeUser(id);
+      if (!deleted) throw new RequestError(404, "account not found");
+      respondOk(res, { deleted: true, kicked });
     }),
   );
 

@@ -403,10 +403,18 @@
       </div>
     </header>
 
+    <div class="announce" id="announcement-bar" role="status" aria-live="polite" hidden>
+      <span class="announce-tag mono" id="announcement-level">info</span>
+      <span class="announce-text" id="announcement-text"></span>
+      <span class="announce-meta mono" id="announcement-meta"></span>
+      <button type="button" class="btn btn-ghost btn-sm announce-dismiss" id="announcement-dismiss" aria-label="dismiss announcement">dismiss</button>
+    </div>
+
     <nav class="console-tabs" id="console-tabs" role="tablist" aria-label="console sections">
       <button type="button" class="console-tab active" id="tab-play" data-panel-tab="play" role="tab" aria-selected="true">play</button>
       <button type="button" class="console-tab" id="tab-bots" data-panel-tab="bots" role="tab" aria-selected="false">bots</button>
       <button type="button" class="console-tab" id="tab-system" data-panel-tab="system" role="tab" aria-selected="false">system</button>
+      <button type="button" class="console-tab" id="tab-admin" data-panel-tab="admin" role="tab" aria-selected="false" hidden>admin</button>
     </nav>
 
     <main class="page">
@@ -733,6 +741,79 @@
             <button class="btn btn-ghost btn-sm" id="account-logout" type="button">sign out</button>
             <span class="muted" id="account-msg" role="status"></span>
           </div>
+        </section>
+      </div>
+
+      <!-- ══ panel: admin (owner only) ═════════════════════════════════ -->
+      <div class="panel" data-panel="admin" id="panel-admin" role="tabpanel" aria-labelledby="tab-admin" hidden>
+        <section class="card admin-broadcast-card" aria-label="broadcast">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">broadcast</h2>
+              <p class="card-sub">a message every signed-in user sees live in their console</p>
+            </div>
+            <span class="badge badge-count" id="admin-online">0 online</span>
+          </div>
+          <label class="field">
+            <span class="label">message</span>
+            <textarea class="input admin-broadcast-text" id="admin-broadcast-text" rows="3" maxlength="280" placeholder="maintenance in 10 minutes — finish your current round" spellcheck="false"></textarea>
+          </label>
+          <div class="row admin-broadcast-row">
+            <label class="field admin-level-field">
+              <span class="label">level</span>
+              <select class="select" id="admin-broadcast-level">
+                <option value="info">info</option>
+                <option value="alert">alert</option>
+              </select>
+            </label>
+            <span class="hint mono" id="admin-broadcast-count">0 / 280</span>
+            <button class="btn btn-primary" id="admin-broadcast-send" type="button">send broadcast</button>
+          </div>
+        </section>
+
+        <section class="card admin-stats-card" aria-label="overview">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">overview</h2>
+              <p class="card-sub">live counts for this instance</p>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="admin-refresh" type="button">refresh</button>
+          </div>
+          <div class="stats-row" id="admin-stats">
+            <div class="stat"><span class="label">accounts</span><span class="stat-value mono" id="admin-stat-total">—</span></div>
+            <div class="stat"><span class="label">online</span><span class="stat-value mono" id="admin-stat-online">—</span></div>
+            <div class="stat"><span class="label">active plans</span><span class="stat-value mono" id="admin-stat-active">—</span></div>
+            <div class="stat"><span class="label">banned</span><span class="stat-value mono" id="admin-stat-banned">—</span></div>
+            <div class="stat"><span class="label">owners</span><span class="stat-value mono" id="admin-stat-owners">—</span></div>
+          </div>
+        </section>
+
+        <section class="card admin-history-card" aria-label="broadcast history">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">broadcast history</h2>
+              <p class="card-sub">latest first — up to 50 kept</p>
+            </div>
+            <button class="btn btn-danger btn-sm" id="admin-announcements-clear" type="button">clear all</button>
+          </div>
+          <div class="announce-list" id="admin-announcements"></div>
+          <p class="empty" id="admin-announcements-empty">nothing broadcast yet — send the first message above.</p>
+        </section>
+
+        <section class="card admin-users-card" aria-label="users">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">users</h2>
+              <p class="card-sub">ban, kick, reset passwords, grant plans, change roles</p>
+            </div>
+            <span class="badge badge-count" id="admin-users-count">0 accounts</span>
+          </div>
+          <label class="field">
+            <span class="label">ban reason (optional — used for the next ban)</span>
+            <input class="input" id="admin-ban-reason" type="text" maxlength="200" placeholder="e.g. sharing keys / abuse" />
+          </label>
+          <div class="admin-users" id="admin-users"></div>
+          <p class="empty" id="admin-users-empty">no accounts yet.</p>
         </section>
       </div>
     </main>

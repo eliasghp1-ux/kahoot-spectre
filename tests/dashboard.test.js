@@ -86,14 +86,14 @@ test("flooder reaction-spam toggle and side reaction feed are wired from the UI 
 });
 
 test("landing, console tabs, and owner key vault ids exist", () => {
-  for (const id of ["landing", "landing-enter", "have-key-link", "console-tabs", "tab-play", "tab-bots", "tab-system", "panel-play", "panel-bots", "panel-system", "account-plan", "licenses-card", "license-plan", "license-count", "license-note", "license-mint", "license-keys", "license-list", "license-empty", "license-stats", "auth-license", "auth-license-field"]) {
+  for (const id of ["landing", "landing-enter", "have-key-link", "console-tabs", "tab-play", "tab-bots", "tab-system", "tab-admin", "panel-play", "panel-bots", "panel-system", "panel-admin", "announcement-bar", "announcement-text", "announcement-dismiss", "account-plan", "licenses-card", "license-plan", "license-count", "license-note", "license-mint", "license-keys", "license-list", "license-empty", "license-stats", "auth-license", "auth-license-field"]) {
     assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
   }
-  assert.equal((html.match(/data-panel-tab=/g) || []).length, 3, "three console tabs");
-  assert.equal((html.match(/class="panel[ "]/g) || []).length, 3, "three panels");
+  assert.equal((html.match(/data-panel-tab=/g) || []).length, 4, "four console tabs");
+  assert.equal((html.match(/class="panel[ "]/g) || []).length, 4, "four panels");
   assert.match(js, /function setPanel\(name/);
   assert.match(js, /function wireTabs\(\)/);
-  assert.match(js, /PANELS = \["play", "bots", "system"\]/);
+  assert.match(js, /PANELS = \["play", "bots", "system", "admin"\]/);
 });
 
 test("license field, licenseRequired status, and owner admin calls are wired", () => {
@@ -173,7 +173,7 @@ test("paid product shell: landing page, embedded access card, license field, and
   assert.match(js, /licenseKey/);
   assert.match(js, /licenseRequired/);
 
-  for (const tab of ["play", "bots", "system"]) {
+  for (const tab of ["play", "bots", "system", "admin"]) {
     assert.match(html, new RegExp(`data-panel-tab="${tab}"`), `tab ${tab} exists`);
     assert.match(html, new RegExp(`data-panel="${tab}"`), `panel ${tab} exists`);
   }

@@ -17,6 +17,7 @@ import { renderAppJs, renderDashboardIndex } from "./assets.js";
 import { AuthStore, SESSION_COOKIE, parseCookies } from "./auth.js";
 import { createAuthRouter } from "./auth-routes.js";
 import { LICENSE_PLANS, LicenseStore } from "./licenses.js";
+import { AnnouncementStore } from "./announcements.js";
 import { createStateSync } from "./state-sync.js";
 import { createPayments } from "./payments.js";
 import { createPayRouter } from "./pay-routes.js";
@@ -32,7 +33,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DASHBOARD = path.join(ROOT, "dashboard");
 const DATA = resolveDataDir(ROOT);
-const VERSION = "1.2.4";
+const VERSION = "1.2.5";
 
 const argv = process.argv.slice(2);
 const demoMode = argv.includes("--demo");
@@ -102,6 +103,48 @@ const payments = createPayments({
 if (access === "license" || payments.enabled) await licenses.load();
 if (payments.enabled) await payments.load();
 
+/* ------------------------------------------------------------ broadcasts */
+
+// Owner announcements: history persists (and mirrors to the state repo); delivery is the
+// live `announcement` socket frame, sent by the admin hub below.
+const announcements = new AnnouncementStore({
+  dir: DATA,
+  log: (level, message) => store.log(level, message),
+  onPersist: stateSync.onPersist,
+});
+await announcements.load();
+
+/**
+ * Live-console controls the admin routes call into. `wss`, `rejectSocket` and `broadcast`
+ * are declared further down, but these methods only run after boot, when all three exist.
+ */
+const adminHub = {
+  /** Distinct account ids with an open socket right now. */
+  onlineUserIds() {
+    const ids = new Set();
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN && client.user?.id) ids.add(client.user.id);
+    }
+    return [...ids];
+  },
+  /** Cut every open socket of one account. Returns how many sockets were dropped. */
+  kickUser(userId, reason = "removed by owner") {
+    let cut = 0;
+    for (const client of wss.clients) {
+      if (client.user?.id !== userId) continue;
+      if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) {
+        rejectSocket(client, reason);
+        cut += 1;
+      }
+    }
+    return cut;
+  },
+  /** Push one announcement to every entitled socket. */
+  broadcastAnnouncement(item) {
+    broadcast({ type: "announcement", data: item });
+  },
+};
+
 /* ------------------------------------------------------------------- http */
 
 const app = express();
@@ -169,7 +212,7 @@ app.use("/api", apiLimiter, (req, res, next) => {
   next();
 });
 
-app.use("/api", createRouter({ store, engine, config, licenses, auth, access, payments }));
+app.use("/api", createRouter({ store, engine, config, licenses, auth, access, payments, announcements, adminHub }));
 
 /** index.html with content-hashed asset URLs; never cached so a deploy lands at once. */
 const sendIndex = (res, status = 200) => {

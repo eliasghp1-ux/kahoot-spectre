@@ -21,6 +21,9 @@ export const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{2,23}$/;
 export const PASSWORD_MIN_LENGTH = 10;
 export const PASSWORD_MAX_LENGTH = 200;
 
+/** Owner-set passwords (admin panel resets) may be shorter than self-registered ones. */
+export const ADMIN_PASSWORD_MIN_LENGTH = 6;
+
 /** Hard ceiling on local accounts; a personal console does not need a user directory. */
 export const MAX_USERS = 20;
 
@@ -304,6 +307,12 @@ export class AuthStore {
           createdAt: typeof user.createdAt === "string" ? user.createdAt : new Date().toISOString(),
           lastLoginAt: typeof user.lastLoginAt === "string" ? user.lastLoginAt : null,
           tutorialSeen: user.tutorialSeen === true,
+          // Owner ban state MUST survive a restart too — dropping it would un-ban an abuser
+          // on the next deploy.
+          banned: user.banned === true,
+          bannedAt: typeof user.bannedAt === "string" ? user.bannedAt : null,
+          bannedReason: typeof user.bannedReason === "string" ? user.bannedReason : null,
+          bannedBy: typeof user.bannedBy === "string" ? user.bannedBy : null,
           // The entitlement snapshot MUST survive a restart: dropping it here would 402 every
           // paid operator after a deploy and erase their license on the next save.
           license: storedLicense,
@@ -319,7 +328,7 @@ export class AuthStore {
   /**
    * Public projection of an account. Never includes hash, salt, or params.
    * @param {any} user
-   * @returns {{id:string, username:string, displayName:string, role:string, createdAt:string, lastLoginAt:string|null, tutorialSeen:boolean}}
+   * @returns {{id:string, username:string, displayName:string, role:string, createdAt:string, lastLoginAt:string|null, tutorialSeen:boolean, banned:boolean, bannedAt:string|null, bannedReason:string|null, license:object|null}}
    */
   publicUser(user) {
     return {
@@ -330,8 +339,19 @@ export class AuthStore {
       createdAt: user.createdAt,
       lastLoginAt: user.lastLoginAt,
       tutorialSeen: user.tutorialSeen === true,
+      banned: user.banned === true,
+      bannedAt: user.bannedAt ?? null,
+      bannedReason: user.bannedReason ?? null,
       license: user.license ?? null,
     };
+  }
+
+  /**
+   * Public roster for the owner admin panel. Never includes hashes, salts or params.
+   * @returns {Array<object>}
+   */
+  listUsers() {
+    return this.#users.map((user) => this.publicUser(user));
   }
 
   /** Find a public account by id. */
@@ -383,6 +403,10 @@ export class AuthStore {
       createdAt: new Date().toISOString(),
       lastLoginAt: null,
       tutorialSeen: false,
+      banned: false,
+      bannedAt: null,
+      bannedReason: null,
+      bannedBy: null,
       license: license && typeof license === "object" ? license : null,
     };
     this.#users.push(user);
@@ -433,6 +457,13 @@ export class AuthStore {
         throw new AuthError(429, "too many attempts — locked for 15 minutes", "LOCKED");
       }
       throw new AuthError(401, "invalid username or password", "INVALID_CREDENTIALS");
+    }
+
+    // A banned account is refused only after the password checks out, so the ban state is
+    // never an oracle for whether a username exists.
+    if (user.banned) {
+      this.#log("warn", `auth: banned account refused · ${handle}`);
+      throw new AuthError(403, "this account has been banned", "ACCOUNT_BANNED");
     }
 
     this.#lockouts.delete(lockKey);
@@ -486,7 +517,7 @@ export class AuthStore {
       return null;
     }
     const user = this.#users.find((entry) => entry.id === session.userId);
-    if (!user) {
+    if (!user || user.banned) {
       this.#sessions.delete(key);
       return null;
     }
@@ -565,8 +596,107 @@ export class AuthStore {
     const [removed] = this.#users.splice(index, 1);
     this.logoutAll(userId);
     await this.#save();
-    this.#log("warn", `auth: account rolled back · ${removed.username}`);
+    this.#log("warn", `auth: account removed · ${removed.username}`);
     return true;
+  }
+
+  /**
+   * Ban an account: every session is dropped, login is refused and live sockets are cut
+   * by the admin hub. The ban is persisted in users.json so it survives restarts.
+   * @param {string} userId
+   * @param {{reason?:unknown, by?:unknown}} [options]
+   * @returns {Promise<object>} the public account
+   * @throws {AuthError} 404 when the id is unknown
+   */
+  async ban(userId, { reason = "", by = "" } = {}) {
+    const user = this.#users.find((entry) => entry.id === userId);
+    if (!user) throw new AuthError(404, "account not found", "USER_NOT_FOUND");
+    user.banned = true;
+    user.bannedAt = new Date().toISOString();
+    user.bannedReason = typeof reason === "string" ? reason.trim().slice(0, 200) || null : null;
+    user.bannedBy = typeof by === "string" ? by.trim().slice(0, 32) || null : null;
+    this.logoutAll(user.id);
+    await this.#save();
+    this.#log("warn", `auth: account banned · ${user.username}${user.bannedReason ? ` (${user.bannedReason})` : ""}`);
+    return this.publicUser(user);
+  }
+
+  /**
+   * Lift a ban. The account can sign in again with its existing password.
+   * @param {string} userId
+   * @returns {Promise<object>} the public account
+   * @throws {AuthError} 404 when the id is unknown
+   */
+  async unban(userId) {
+    const user = this.#users.find((entry) => entry.id === userId);
+    if (!user) throw new AuthError(404, "account not found", "USER_NOT_FOUND");
+    user.banned = false;
+    user.bannedAt = null;
+    user.bannedReason = null;
+    user.bannedBy = null;
+    await this.#save();
+    this.#log("ok", `auth: account unbanned · ${user.username}`);
+    return this.publicUser(user);
+  }
+
+  /**
+   * Promote an operator to owner or demote an owner back to operator.
+   * Refuses to demote the last remaining owner so the console can never lock itself out.
+   * @param {string} userId
+   * @param {unknown} role "owner" | "operator"
+   * @returns {Promise<object>} the public account
+   */
+  async setRole(userId, role) {
+    if (role !== "owner" && role !== "operator") {
+      throw new AuthError(400, "role must be owner or operator", "INVALID_ROLE");
+    }
+    const user = this.#users.find((entry) => entry.id === userId);
+    if (!user) throw new AuthError(404, "account not found", "USER_NOT_FOUND");
+    if (user.role === "owner" && role !== "owner") {
+      const owners = this.#users.filter((entry) => entry.role === "owner").length;
+      if (owners <= 1) {
+        throw new AuthError(400, "the last owner account cannot be demoted", "LAST_OWNER");
+      }
+    }
+    if (user.role !== role) {
+      user.role = role;
+      await this.#save();
+      this.#log("ok", `auth: role changed · ${user.username} → ${role}`);
+    }
+    return this.publicUser(user);
+  }
+
+  /**
+   * Owner-issued password reset. No current password is asked for; every session of the
+   * account is revoked so the old holder is signed out everywhere.
+   * @param {string} userId
+   * @param {unknown} newPassword
+   * @returns {Promise<object>} the public account
+   */
+  async adminSetPassword(userId, newPassword) {
+    const user = this.#users.find((entry) => entry.id === userId);
+    if (!user) throw new AuthError(404, "account not found", "USER_NOT_FOUND");
+    if (typeof newPassword !== "string") {
+      throw new AuthError(400, "password must be a string", "INVALID_PASSWORD");
+    }
+    if (newPassword.length < ADMIN_PASSWORD_MIN_LENGTH) {
+      throw new AuthError(400, `password must be at least ${ADMIN_PASSWORD_MIN_LENGTH} characters`, "INVALID_PASSWORD");
+    }
+    if (newPassword.length > PASSWORD_MAX_LENGTH) {
+      throw new AuthError(400, `password must be at most ${PASSWORD_MAX_LENGTH} characters`, "INVALID_PASSWORD");
+    }
+    if (newPassword.toLowerCase() === user.username.toLowerCase()) {
+      throw new AuthError(400, "password must not equal the username", "INVALID_PASSWORD");
+    }
+    const salt = randomBytes(SALT_BYTES);
+    const hash = await derive(newPassword, salt, SCRYPT_PARAMS);
+    user.salt = salt.toString("hex");
+    user.hash = hash.toString("hex");
+    user.params = { ...SCRYPT_PARAMS };
+    this.logoutAll(user.id);
+    await this.#save();
+    this.#log("warn", `auth: password reset by owner · ${user.username}`);
+    return this.publicUser(user);
   }
 
   /**

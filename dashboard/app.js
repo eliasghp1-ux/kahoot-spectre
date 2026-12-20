@@ -1,7 +1,7 @@
 // SPECTRE dashboard controller — single-page console: lock on, join as main, answer,
 // run the bot flooder with random or custom names, watch the live stream.
 // Speaks the HTTP API in server/routes.js + /api/auth/*, and the /ws frames
-// { type: "state" | "log" | "recon", data }.
+// { type: "state" | "log" | "recon" | "announcement", data }.
 
 // stealthed module URL: index.html (no-store) carries stealth.js's content hash in a meta
 // tag, so a stealth.js edit busts Cloudflare's static-asset cache without touching app.js.
@@ -25,7 +25,7 @@ const RECONNECT_STEPS = [500, 1000, 2000, 4000, 8000, 15000];
 const MODULE_NAMES = ["autoAnswer", "flooder", "swarm", "humanizer", "adaptiveKey", "autoRejoin", "blindGuess"];
 const NAME_STYLES = ["ghost", "agent", "meme", "clean", "unicode"];
 const ANSWER_SHAPES = ["triangle", "diamond", "circle", "square"];
-const PANELS = ["play", "bots", "system"];
+const PANELS = ["play", "bots", "system", "admin"];
 const STATUS_KINDS = {
   live: "live", online: "live", joining: "warn", resolving: "warn", lobby: "info", scanning: "info",
   error: "danger", dead: "danger", ended: "muted", stopped: "muted", idle: "muted",
@@ -197,7 +197,7 @@ function confirmAction({ title, message, confirmLabel = "confirm", danger = fals
 
 /**
  * JSON request with a hard 15s abort. Throws an Error carrying the server message.
- * @param {"GET"|"POST"} method @param {string} path @param {object} [body]
+ * @param {"GET"|"POST"|"DELETE"} method @param {string} path @param {object} [body]
  */
 async function api(method, path, body) {
   const controller = new AbortController();
@@ -336,7 +336,9 @@ let stealth = null;
 
 /** @param {string} name @param {{focus?: boolean}} [options] */
 function setPanel(name, options = {}) {
-  const next = PANELS.includes(name) ? name : "play";
+  // The admin tab exists in the DOM for every user but opens for the owner only.
+  const allowed = name !== "admin" || currentUser?.role === "owner";
+  const next = PANELS.includes(name) && allowed ? name : "play";
   activePanel = next;
   for (const tab of all(".console-tab[data-panel-tab]")) {
     const on = tab.dataset.panelTab === next;
@@ -415,6 +417,7 @@ function connect() {
     if (frame.type === "state") handleSnapshot(frame.data);
     else if (frame.type === "log") handleLog(frame.data);
     else if (frame.type === "recon") handleRecon(frame.data);
+    else if (frame.type === "announcement") handleAnnouncement(frame.data);
     else if (frame.type === "denied") {
       // Server refused the feed. Some hosted edges swallow the close frame that follows, so
       // the refusal arrives as data: stop reconnecting and route the operator to the gate.
@@ -426,6 +429,11 @@ function connect() {
       renderConnection();
       if (socketDenied === "license inactive") toast("err", "license inactive — renew to reopen the live feed");
       else if (socketDenied === "authentication required") handleUnauthenticated();
+      else if (socketDenied === "banned by owner") lockApp("this account has been banned");
+      else if (socketDenied === "kicked by owner") toast("warn", "kicked by the owner — reload the page to reconnect");
+      else if (socketDenied === "password reset by owner" || socketDenied === "account removed by owner" || socketDenied === "removed by owner") {
+        lockApp("session ended by the owner — sign in again");
+      }
     }
   });
 
@@ -1154,6 +1162,16 @@ function syncPlan() {
   }
   const vault = byId("licenses-card");
   if (vault) vault.hidden = !currentUser || currentUser.role !== "owner" || authDisabled;
+  // The admin console tab and panel exist only for the owner account.
+  const isOwner = Boolean(currentUser) && currentUser.role === "owner";
+  const adminTab = byId("tab-admin");
+  if (adminTab) adminTab.hidden = !isOwner;
+  const adminPanel = byId("panel-admin");
+  if (!isOwner && adminPanel) {
+    adminPanel.classList.remove("active");
+    adminPanel.hidden = true;
+    if (activePanel === "admin") setPanel("play");
+  }
 }
 
 /** @param {any} user */
@@ -1167,7 +1185,11 @@ function enterApp(user) {
   showAuthError("");
   syncAccount();
   startDashboard();
-  if (currentUser?.role === "owner") loadLicenses();
+  if (currentUser?.role === "owner") {
+    loadLicenses();
+    loadAdminUsers();
+  }
+  loadAnnouncements();
   if (currentUser && currentUser.tutorialSeen === false) {
     currentUser.tutorialSeen = true;
     api("POST", "/api/auth/prefs", { tutorialSeen: true }).catch(() => { /* non-critical */ });
@@ -1812,6 +1834,430 @@ async function revokeLicense(record) {
   }
 }
 
+/* --- announcements + owner admin console -------------------------- */
+
+const ANNOUNCEMENT_TEXT_MAX = 280;
+const ANNOUNCEMENT_STORE_MAX = 50;
+const ANNOUNCEMENT_DISMISS_KEY = "spectre-announcement-dismissed";
+const ADMIN_PLAN_FALLBACK = [
+  { id: "day", label: "24 hours" },
+  { id: "week", label: "7 days" },
+  { id: "month", label: "30 days" },
+  { id: "lifetime", label: "lifetime" },
+];
+
+/** Newest first, same order the server returns. */
+let announcementItems = [];
+/** @type {Array<any>} */
+let adminUsers = [];
+/** @type {{total?:number,owners?:number,banned?:number,online?:number,activeLicenses?:number}|null} */
+let adminStats = null;
+
+/** @param {number} timestamp */
+function fmtWhen(timestamp) {
+  const ms = Number(timestamp);
+  if (!Number.isFinite(ms) || ms <= 0) return "—";
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+function readDismissedAnnouncement() {
+  try { return localStorage.getItem(ANNOUNCEMENT_DISMISS_KEY) || ""; } catch { return ""; }
+}
+/** @param {string} id */
+function writeDismissedAnnouncement(id) {
+  try { localStorage.setItem(ANNOUNCEMENT_DISMISS_KEY, id); } catch { /* private mode */ }
+}
+
+/** Show the latest broadcast as a banner under the header unless this browser dismissed it. */
+function renderAnnouncementBar() {
+  const bar = byId("announcement-bar");
+  if (!bar) return;
+  const item = announcementItems[0] || null;
+  if (!item || readDismissedAnnouncement() === String(item.id)) {
+    bar.hidden = true;
+    return;
+  }
+  const alert = item.level === "alert";
+  bar.hidden = false;
+  bar.dataset.level = alert ? "alert" : "info";
+  setText("announcement-level", alert ? "alert" : "notice");
+  setText("announcement-text", item.text);
+  setText("announcement-meta", `${item.by || "owner"} · ${fmtWhen(item.at)}`);
+}
+
+function dismissAnnouncement() {
+  const item = announcementItems[0];
+  if (!item) return;
+  writeDismissedAnnouncement(String(item.id));
+  renderAnnouncementBar();
+}
+
+/** A live broadcast arrived over the socket (or as the response to sending one). */
+function handleAnnouncement(item) {
+  if (!item || typeof item !== "object" || !item.text) return;
+  const id = String(item.id || "");
+  if (!id || announcementItems.some((entry) => entry.id === id)) return;
+  announcementItems = [item, ...announcementItems].slice(0, ANNOUNCEMENT_STORE_MAX);
+  renderAnnouncementBar();
+  renderAdminAnnouncements();
+  toast(item.level === "alert" ? "warn" : "ok", `broadcast — ${item.text}`);
+}
+
+async function loadAnnouncements() {
+  if (!currentUser) return;
+  try {
+    const data = await api("GET", "/api/announcements");
+    announcementItems = Array.isArray(data?.announcements) ? data.announcements.slice(0, ANNOUNCEMENT_STORE_MAX) : [];
+    renderAnnouncementBar();
+    renderAdminAnnouncements();
+  } catch {
+    /* the banner is optional; the console still runs without it */
+  }
+}
+
+function updateBroadcastCount() {
+  const text = String(byId("admin-broadcast-text")?.value || "");
+  setText("admin-broadcast-count", `${text.length} / ${ANNOUNCEMENT_TEXT_MAX}`);
+}
+
+/** @param {HTMLElement|null} button */
+function sendBroadcast(button) {
+  const input = byId("admin-broadcast-text");
+  const text = String(input?.value || "").trim();
+  const level = byId("admin-broadcast-level")?.value === "alert" ? "alert" : "info";
+  if (!text) { toast("warn", "write a message first"); input?.focus(); return Promise.resolve(null); }
+  if (text.length > ANNOUNCEMENT_TEXT_MAX) { toast("warn", `keep it under ${ANNOUNCEMENT_TEXT_MAX} characters`); return Promise.resolve(null); }
+  return withBusy(button, async () => {
+    const data = await api("POST", "/api/admin/announcements", { text, level });
+    if (input) { input.value = ""; updateBroadcastCount(); }
+    if (data?.announcement) handleAnnouncement(data.announcement);
+    return data;
+  });
+}
+
+function renderAdminAnnouncements() {
+  const host = byId("admin-announcements");
+  if (!host) return;
+  host.replaceChildren();
+  for (const item of announcementItems) {
+    const alert = item.level === "alert";
+    const row = h("div", "admin-row");
+    row.dataset.level = alert ? "alert" : "info";
+    const body = h("div", "admin-row-main");
+    const head = h("div", "admin-row-head");
+    const levelBadge = h("span", "badge", alert ? "alert" : "info");
+    levelBadge.dataset.kind = alert ? "danger" : "info";
+    head.append(levelBadge, h("span", "muted mono admin-row-meta", `${item.by || "owner"} · ${fmtWhen(item.at)}`));
+    body.append(head, h("p", "admin-row-text", item.text));
+    const remove = h("button", "btn btn-danger btn-sm", "delete");
+    remove.type = "button";
+    remove.addEventListener("click", () => deleteAnnouncement(item, remove));
+    row.append(body, remove);
+    host.append(row);
+  }
+  const empty = byId("admin-announcements-empty");
+  if (empty) empty.hidden = announcementItems.length > 0;
+}
+
+/** @param {any} item @param {HTMLElement|null} [button] */
+function deleteAnnouncement(item, button) {
+  return withBusy(button, async () => {
+    await api("DELETE", `/api/admin/announcements/${encodeURIComponent(String(item.id || ""))}`);
+    announcementItems = announcementItems.filter((entry) => entry.id !== item.id);
+    renderAnnouncementBar();
+    renderAdminAnnouncements();
+    toast("ok", "broadcast deleted");
+  });
+}
+
+async function clearAnnouncements() {
+  const ok = await confirmAction({
+    title: "clear broadcast history",
+    message: "Remove every stored broadcast from the history? Nothing new is sent and open banners stay until dismissed.",
+    confirmLabel: "clear all",
+    danger: true,
+  });
+  if (!ok) return;
+  await withBusy(null, async () => {
+    const data = await api("POST", "/api/admin/announcements/clear", {});
+    announcementItems = [];
+    renderAnnouncementBar();
+    renderAdminAnnouncements();
+    const cleared = Number(data?.cleared) || 0;
+    toast("ok", `${fmtInt(cleared)} broadcast${cleared === 1 ? "" : "s"} cleared`);
+  });
+}
+
+/** @param {any} user */
+function userPlanLabel(user) {
+  if (user.role === "owner") return "owner · unlimited";
+  const lic = user.license;
+  if (!lic) return "no plan";
+  if (lic.revoked) return "revoked";
+  const until = lic.expiresAt ? String(lic.expiresAt).slice(0, 10) : "lifetime";
+  const expired = Boolean(lic.expiresAt) && Date.parse(lic.expiresAt) <= Date.now();
+  return expired ? `${lic.plan || "plan"} · expired` : `${lic.plan || "plan"} · ${until}`;
+}
+
+function renderAdminStats() {
+  const stats = adminStats || {};
+  const total = Number(stats.total ?? adminUsers.length);
+  const online = Number(stats.online ?? 0);
+  setText("admin-stat-total", fmtInt(total));
+  setText("admin-stat-online", fmtInt(online));
+  setText("admin-stat-active", fmtInt(stats.activeLicenses ?? 0));
+  setText("admin-stat-banned", fmtInt(stats.banned ?? 0));
+  setText("admin-stat-owners", fmtInt(stats.owners ?? 0));
+  setText("admin-online", `${fmtInt(online)} online`);
+  setText("admin-users-count", `${fmtInt(total)} account${total === 1 ? "" : "s"}`);
+}
+
+function renderAdminUsers() {
+  const host = byId("admin-users");
+  if (!host) return;
+  host.replaceChildren();
+  const plans = Array.isArray(licenseView.plans) && licenseView.plans.length > 0 ? licenseView.plans : ADMIN_PLAN_FALLBACK;
+  for (const user of adminUsers) {
+    const isSelf = user.id === currentUser?.id;
+    const banned = user.banned === true;
+    const row = h("div", "user-row");
+    row.dataset.banned = banned ? "true" : "false";
+    row.dataset.online = user.online ? "true" : "false";
+
+    const head = h("div", "user-row-head");
+    const identity = h("div", "user-row-id");
+    identity.append(h("strong", null, user.displayName || user.username), h("span", "mono muted", ` @${user.username}`));
+    const badges = h("div", "user-row-badges");
+    const roleBadge = h("span", "badge", user.role === "owner" ? "owner" : "operator");
+    roleBadge.dataset.kind = user.role === "owner" ? "live" : "info";
+    badges.append(roleBadge);
+    if (user.online) {
+      const online = h("span", "badge", "online");
+      online.dataset.kind = "live";
+      badges.append(online);
+    }
+    if (banned) {
+      const flag = h("span", "badge", "banned");
+      flag.dataset.kind = "danger";
+      badges.append(flag);
+    }
+    const planLabel = userPlanLabel(user);
+    const planBadge = h("span", "badge badge-count", planLabel);
+    planBadge.dataset.kind = planLabel === "revoked" || planLabel.includes("expired") ? "warn" : "info";
+    badges.append(planBadge);
+    head.append(identity, badges);
+    row.append(head);
+
+    if (banned) {
+      const when = user.bannedAt ? fmtWhen(Date.parse(user.bannedAt)) : "";
+      row.append(h("p", "user-row-note muted", `banned${when ? ` ${when}` : ""}${user.bannedReason ? ` — ${user.bannedReason}` : ""}`));
+    }
+
+    if (isSelf) {
+      row.append(h("p", "user-row-note muted", "this is your account — change your own password from the account card on the system tab."));
+      host.append(row);
+      continue;
+    }
+
+    const actions = h("div", "user-row-actions");
+    if (banned) {
+      const unban = h("button", "btn btn-primary btn-sm", "unban");
+      unban.type = "button";
+      unban.addEventListener("click", () => unbanUser(user));
+      actions.append(unban);
+    } else {
+      const ban = h("button", "btn btn-danger btn-sm", "ban");
+      ban.type = "button";
+      ban.addEventListener("click", () => banUser(user));
+      actions.append(ban);
+    }
+    const kick = h("button", "btn btn-ghost btn-sm", "kick");
+    kick.type = "button";
+    kick.disabled = !user.online;
+    kick.title = user.online ? "cut every live socket for this account" : "no live session right now";
+    kick.addEventListener("click", () => kickUser(user));
+    actions.append(kick);
+
+    const roleBtn = h("button", "btn btn-ghost btn-sm", user.role === "owner" ? "demote" : "make owner");
+    roleBtn.type = "button";
+    roleBtn.addEventListener("click", () => setUserRole(user));
+    actions.append(roleBtn);
+
+    const del = h("button", "btn btn-danger btn-sm", "delete");
+    del.type = "button";
+    del.addEventListener("click", () => deleteUser(user));
+    actions.append(del);
+    row.append(actions);
+
+    const tools = h("div", "user-row-tools");
+    const pw = h("input", "input input-sm user-pw");
+    pw.type = "password";
+    pw.maxLength = 200;
+    pw.placeholder = "new password (6+)";
+    pw.autocomplete = "new-password";
+    pw.setAttribute("aria-label", `new password for ${user.username}`);
+    const pwBtn = h("button", "btn btn-ghost btn-sm", "set password");
+    pwBtn.type = "button";
+    pwBtn.addEventListener("click", () => resetUserPassword(user, pwBtn, pw));
+    pw.addEventListener("keydown", (event) => { if (event.key === "Enter") pwBtn.click(); });
+
+    const planSelect = h("select", "select user-plan-select");
+    planSelect.setAttribute("aria-label", `plan for ${user.username}`);
+    for (const plan of plans) {
+      const option = h("option", null, plan.label ? `${plan.id} — ${plan.label}` : String(plan.id));
+      option.value = String(plan.id);
+      planSelect.append(option);
+    }
+    const preferred = user.license?.plan && plans.some((plan) => plan.id === user.license.plan) ? user.license.plan : "month";
+    if (plans.some((plan) => plan.id === preferred)) planSelect.value = preferred;
+    const planBtn = h("button", "btn btn-ghost btn-sm", "grant plan");
+    planBtn.type = "button";
+    planBtn.addEventListener("click", () => grantUserLicense(user, planBtn, planSelect));
+
+    tools.append(pw, pwBtn, planSelect, planBtn);
+    if (user.license && !user.license.revoked) {
+      const revoke = h("button", "btn btn-danger btn-sm", "revoke plan");
+      revoke.type = "button";
+      revoke.addEventListener("click", () => revokeUserLicense(user));
+      tools.append(revoke);
+    }
+    row.append(tools);
+    host.append(row);
+  }
+  const empty = byId("admin-users-empty");
+  if (empty) empty.hidden = adminUsers.length > 0;
+}
+
+async function loadAdminUsers() {
+  if (currentUser?.role !== "owner") return;
+  try {
+    const data = await api("GET", "/api/admin/users");
+    adminUsers = Array.isArray(data?.users) ? data.users : [];
+    adminStats = data?.stats || null;
+    renderAdminStats();
+    renderAdminUsers();
+  } catch (error) {
+    toast("danger", error?.message || "could not load accounts");
+  }
+}
+
+function refreshAdmin() {
+  return Promise.all([loadAdminUsers(), loadAnnouncements()]);
+}
+
+/** @param {any} user */
+async function banUser(user) {
+  const reason = String(byId("admin-ban-reason")?.value || "").trim();
+  const ok = await confirmAction({
+    title: "ban account",
+    message: `Ban @${user.username}?${reason ? ` Reason: ${reason}.` : ""} Live sessions end now and the account cannot sign in until unbanned.`,
+    confirmLabel: "ban",
+    danger: true,
+  });
+  if (!ok) return;
+  await withBusy(null, async () => {
+    const data = await api("POST", "/api/admin/users/ban", { id: user.id, reason });
+    const input = byId("admin-ban-reason");
+    if (input) input.value = "";
+    const kicked = Number(data?.kicked) || 0;
+    toast("ok", `@${user.username} banned${kicked ? ` · ${kicked} session${kicked === 1 ? "" : "s"} cut` : ""}`);
+    await loadAdminUsers();
+  });
+}
+
+/** @param {any} user */
+function unbanUser(user) {
+  return withBusy(null, async () => {
+    await api("POST", "/api/admin/users/unban", { id: user.id });
+    toast("ok", `@${user.username} unbanned`);
+    await loadAdminUsers();
+  });
+}
+
+/** @param {any} user */
+function kickUser(user) {
+  return withBusy(null, async () => {
+    const data = await api("POST", "/api/admin/users/kick", { id: user.id });
+    const kicked = Number(data?.kicked) || 0;
+    toast("ok", kicked ? `@${user.username} kicked · ${kicked} session${kicked === 1 ? "" : "s"} cut` : `@${user.username} has no live session`);
+    await loadAdminUsers();
+  });
+}
+
+/** @param {any} user */
+async function setUserRole(user) {
+  const next = user.role === "owner" ? "operator" : "owner";
+  const ok = await confirmAction({
+    title: next === "owner" ? "promote to owner" : "demote to operator",
+    message: next === "owner"
+      ? `Give @${user.username} full owner access, including this admin console and every account?`
+      : `Remove owner access from @${user.username}? The last remaining owner cannot be demoted.`,
+    confirmLabel: next === "owner" ? "promote" : "demote",
+    danger: next !== "owner",
+  });
+  if (!ok) return;
+  await withBusy(null, async () => {
+    await api("POST", "/api/admin/users/role", { id: user.id, role: next });
+    toast("ok", `@${user.username} is now ${next}`);
+    await loadAdminUsers();
+  });
+}
+
+/** @param {any} user @param {HTMLElement|null} button @param {HTMLInputElement|null} input */
+function resetUserPassword(user, button, input) {
+  const password = String(input?.value || "");
+  if (password.length < 6) { toast("warn", "new password needs at least 6 characters"); input?.focus(); return Promise.resolve(null); }
+  return withBusy(button, async () => {
+    const data = await api("POST", "/api/admin/users/password", { id: user.id, password });
+    if (input) input.value = "";
+    toast("ok", `@${user.username} password reset${Number(data?.kicked) ? " · sessions signed out" : ""}`);
+    await loadAdminUsers();
+  });
+}
+
+/** @param {any} user @param {HTMLElement|null} button @param {HTMLSelectElement|null} select */
+function grantUserLicense(user, button, select) {
+  const plan = String(select?.value || "month");
+  return withBusy(button, async () => {
+    await api("POST", "/api/admin/users/license", { id: user.id, plan });
+    toast("ok", `@${user.username} granted ${plan}`);
+    await loadAdminUsers();
+  });
+}
+
+/** @param {any} user */
+async function revokeUserLicense(user) {
+  const ok = await confirmAction({
+    title: "revoke plan",
+    message: `Revoke @${user.username}'s plan? Live sessions end now and the console locks until you grant a plan again.`,
+    confirmLabel: "revoke",
+    danger: true,
+  });
+  if (!ok) return;
+  await withBusy(null, async () => {
+    const data = await api("POST", "/api/admin/users/revoke-license", { id: user.id });
+    toast("ok", `@${user.username} plan revoked${Number(data?.kicked) ? " · session cut" : ""}`);
+    await loadAdminUsers();
+  });
+}
+
+/** @param {any} user */
+async function deleteUser(user) {
+  const ok = await confirmAction({
+    title: "delete account",
+    message: `Delete @${user.username} permanently? Live sessions end now and the account cannot be recovered.`,
+    confirmLabel: "delete",
+    danger: true,
+  });
+  if (!ok) return;
+  await withBusy(null, async () => {
+    await api("POST", "/api/admin/users/delete", { id: user.id });
+    toast("ok", `@${user.username} deleted`);
+    await loadAdminUsers();
+  });
+}
+
 /* --- wiring ------------------------------------------------------- */
 
 function wireModules() {
@@ -1855,8 +2301,16 @@ function wireActions() {
     ["account-logout", signOut],
     ["side-logout", signOut],
     ["license-mint", () => mintLicenses(byId("license-mint"))],
+    ["admin-broadcast-send", () => sendBroadcast(byId("admin-broadcast-send"))],
+    ["admin-announcements-clear", clearAnnouncements],
+    ["admin-refresh", refreshAdmin],
+    ["announcement-dismiss", dismissAnnouncement],
   ];
   for (const [id, handler] of clicks) bind(id, "click", handler);
+  bind("admin-broadcast-text", "input", updateBroadcastCount);
+  bind("admin-broadcast-text", "keydown", (event) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) byId("admin-broadcast-send")?.click();
+  });
 
   bind("pin-input", "keydown", (event) => { if (event.key === "Enter") byId("target-btn")?.click(); });
   bind("pin-input", "input", (event) => {
