@@ -164,7 +164,7 @@ test("game-over quiz UUID is fetched from the public API and answers the next ga
     assert.equal(store.get().question.source, "none");
     assert.equal(store.get().target.status, "live");
     assert.equal(store.get().stats.answersSent, 0);
-    assert.equal(searchCalls.length, 1, "library search tried once for the unknown title");
+    assert.equal(searchCalls.length, 2, "library search: once at GET_READY, one active-phase retry at START_QUESTION");
 
     // REVEAL_RANKING ends the game and carries quizId + quizTitle.
     sendWire(mock1, 13, { quizId: QUIZ_UUID, quizTitle: QUIZ_TITLE, totalScore: 321, rank: 10 });
@@ -227,7 +227,7 @@ test("game-over quiz UUID is fetched from the public API and answers the next ga
     assert.equal(live.oracle.loaded, true);
     assert.equal(live.oracle.source, "api");
     assert.equal(fetchCalls.length, 1, "cached quiz is not fetched again");
-    assert.equal(searchCalls.length, 1, "cache hit skips the library search");
+    assert.equal(searchCalls.length, 2, "cache hit skips the library search");
 
     // REVEAL_ANSWER scores the answered block against the live reveal.
     sendWire(mock2, 8, {

@@ -221,7 +221,9 @@ export class SpectreEngine {
     // quizId -> { quiz, fingerprints }; survives across target locks so a replay answers instantly.
     this.quizCache = new Map();
     this.quizFetchFailed = new Set();
-    this.searchedTitles = new Set();
+    // lookup key (normalized title :: choices fingerprint) -> { phase, settled }. One
+    // ready-phase attempt per key plus one active-phase retry when the ready attempt missed.
+    this.searchedTitles = new Map();
     this.floodIds = new Set();
     this.scanAbort = null;
     this.answerTimers = new Map();
@@ -425,6 +427,7 @@ export class SpectreEngine {
     this.quiz = null;
     this.keyMap = new KeyMap(null);
     this.learnedBlocks.clear();
+    this.searchedTitles.clear();
     this.livePending = null;
     this.liveByBlock.clear();
     this.liveByQuestion.clear();
@@ -492,6 +495,9 @@ export class SpectreEngine {
     });
     this.flushReplayPending(quiz.quizId);
     if (!quiet) this.log("ok", `Answer key loaded: ${quiz.title} (${quiz.questionCount} questions)`);
+    // Every adoption path — library search, game feed, late quiz identity — funnels here, so a
+    // key that lands mid-block answers the active block immediately instead of sitting unused.
+    this.maybeAnswerMainFromQuiz();
     return quiz;
   }
 
@@ -665,8 +671,11 @@ export class SpectreEngine {
    * @param {object|null} live Merged live observation.
    * @returns {Promise<object|null>}
    */
-  async discoverQuizForLive(live) {
-    if (this.quiz) return this.quiz;
+  async discoverQuizForLive(live, { phase = "active" } = {}) {
+    if (this.quiz) {
+      this.maybeAnswerMainFromQuiz();
+      return this.quiz;
+    }
     // A content block (or a block whose choices have not arrived yet) has no fingerprint; it
     // can still name the quiz by title so the rest of the game answers from the fetched key.
     const fingerprint = questionFingerprint(live);
@@ -682,14 +691,24 @@ export class SpectreEngine {
 
     const title = typeof live?.title === "string" ? live.title.trim() : "";
     const searchKey = normalizeQuestionText(title);
-    if (searchKey.length < 4 || this.searchedTitles.has(searchKey)) return null;
-    this.searchedTitles.add(searchKey);
+    if (searchKey.length < 4) return null;
+    // Dedupe by title + choices fingerprint: GET_READY usually carries only the title (no
+    // choices -> no fingerprint), so the START_QUESTION lookup has a different key and still
+    // runs. A settled ready-phase lookup for the same key earns exactly one active-phase
+    // retry — a ready-phase miss or throw must never cost the block its answer.
+    const lookupKey = `${searchKey}::${fingerprint}`;
+    const prior = this.searchedTitles.get(lookupKey);
+    if (prior && !(phase === "active" && prior.settled && prior.phase === "ready")) return null;
+    const attempt = { phase, settled: false };
+    this.searchedTitles.set(lookupKey, attempt);
 
     let results = [];
     try {
       results = await this.searchQuizzesImpl(title, { limit: 20 });
     } catch (error) {
       this.log("debug", `Quiz library search unavailable: ${error?.message ?? error}`);
+      if (this.searchedTitles.get(lookupKey) === attempt) this.searchedTitles.delete(lookupKey);
+      this.retryDiscoveryFromActive(phase, live);
       return null;
     }
     const uuids = [];
@@ -709,6 +728,7 @@ export class SpectreEngine {
       this.rememberQuiz(outcome.value);
       candidates.push(outcome.value);
     }
+    attempt.settled = true;
     if (this.quiz) {
       this.maybeAnswerMainFromQuiz();
       return this.quiz;
@@ -726,10 +746,29 @@ export class SpectreEngine {
         liveTitleKey.includes(quizTitleKey)
       );
     });
-    if (!match) return null;
+    if (!match) {
+      this.retryDiscoveryFromActive(phase, live);
+      return null;
+    }
     this.adoptQuiz(match);
     this.maybeAnswerMainFromQuiz();
     return match;
+  }
+
+  /**
+   * A ready-phase library lookup that came back empty or threw must not cost the block its
+   * answer: once the block is actually live, look the same block up again from the active phase.
+   *
+   * @param {"ready"|"active"} phase
+   * @param {object|null} live
+   */
+  retryDiscoveryFromActive(phase, live) {
+    if (phase !== "ready") return;
+    const question = this.store.get().question;
+    if (question.status !== "active" || !Number.isInteger(question.blockIndex)) return;
+    if (Number.isInteger(live?.blockIndex) && live.blockIndex !== question.blockIndex) return;
+    const activeLive = this.liveSnapshot(question.blockIndex, question.questionIndex) ?? live;
+    void this.discoverQuizForLive(activeLive, { phase: "active" });
   }
 
   /**
@@ -739,6 +778,7 @@ export class SpectreEngine {
   maybeAnswerMainFromQuiz() {
     const state = this.store.get();
     if (!state.modules.autoAnswer || state.question.status !== "active") return;
+    if (state.target.status === "ended") return;
     if (!this.mainSession?.connected) return;
     const { blockIndex, questionIndex, choices, text, endsAt } = state.question;
     if (!Number.isInteger(blockIndex)) return;
@@ -763,7 +803,10 @@ export class SpectreEngine {
     if (!payload) return;
     const liveTexts = (choices ?? []).map((choice) => choice.text);
     const remaining = Number(endsAt || 0) - Date.now();
-    if (remaining <= 250) return;
+    if (remaining <= 0) {
+      this.log("warn", `Q${state.question.number} · key ${key.source} arrived after time ran out — not answered`);
+      return;
+    }
     this.store.update((draft) => {
       draft.question.correct = key.correct.slice();
       draft.question.source = key.source;
@@ -775,7 +818,9 @@ export class SpectreEngine {
       }
     });
     this.pendingMain = null;
-    const delay = this.humanDelay(state.settings, remaining);
+    // A late key may have less than the humanizer's usual delay left — compress the delay so
+    // the answer still leaves before the question closes instead of being silently dropped.
+    const delay = Math.min(this.humanDelay(state.settings, remaining), Math.max(0, remaining - 100));
     this.scheduleAnswer("main", this.mainSession, delay, () => {
       this.sendMainAnswer(payload, blockIndex, { source: key.source, delay });
     });
@@ -2046,7 +2091,7 @@ export class SpectreEngine {
       );
       this.applyLivePreview(readyLive);
       if (readyLive && !this.quiz && scorableQuestionType(readyLive.type)) {
-        void this.discoverQuizForLive(readyLive);
+        void this.discoverQuizForLive(readyLive, { phase: "ready" });
       }
     });
     session.on("questionRaw", (content) => {
@@ -2107,12 +2152,17 @@ export class SpectreEngine {
         : fromMaps ?? liveFromContent;
     const declaredChoices = Number(content?.numberOfChoices ?? liveMerged?.numberOfChoices ?? 4);
     const numberOfChoices = clamp((liveMerged?.choices?.length || 0) || declaredChoices || 4, 2, 8);
+    // `timeRemaining: 0` (or any non-positive value) is a placeholder on some START_QUESTION
+    // packets — fall back to the question's full time so the answer deadline isn't 1s.
+    const rawRemaining = Number(content?.timeRemaining);
+    const rawAvailable = Number(content?.timeAvailable ?? liveMerged?.timeAvailable ?? 20000);
+    const availableMs = Number.isFinite(rawAvailable) && rawAvailable > 0 ? rawAvailable : 20000;
     const timeRemaining = clamp(
-      Number(content?.timeRemaining ?? content?.timeAvailable ?? liveMerged?.timeAvailable ?? 20000),
+      Number.isFinite(rawRemaining) && rawRemaining > 0 ? rawRemaining : availableMs,
       1000,
       120000
     );
-    const timeAvailable = clamp(Number(content?.timeAvailable ?? timeRemaining), 1000, 120000);
+    const timeAvailable = clamp(availableMs, 1000, 120000);
 
     const quizQuestion = this.quizQuestionFor(questionIndex, blockIndex);
     const blockType = resolveBlockType(liveMerged?.type, content?.type, quizQuestion?.type);
@@ -2210,13 +2260,16 @@ export class SpectreEngine {
       this.log("info", `Q${displayNumber} · auto-answer off — manual answer available`);
     }
 
-    if (
+    if (payload === null && this.quiz) {
+      // A key is already adopted but resolveKey missed at schedule time (the quiz landed
+      // between packets): let the key map answer the now-active block.
+      this.maybeAnswerMainFromQuiz();
+    } else if (
       payload === null &&
-      !this.quiz &&
       liveMerged &&
       scorableQuestionType(blockType)
     ) {
-      void this.discoverQuizForLive(liveMerged);
+      void this.discoverQuizForLive(liveMerged, { phase: "active" });
     }
   }
 
