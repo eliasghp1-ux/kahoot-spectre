@@ -1,0 +1,38 @@
+# Long-hold companion to keepalive.yml.
+# One job holds the Render service warm for ~4.5 h at a 5-minute cadence, so GitHub cron
+# delays can never let the free instance fall asleep. Scheduled every 4 h → 35 min overlap.
+# The heartbeat commit to the `keepalive` branch keeps scheduled workflows enabled
+# (GitHub disables schedules after 60 days without repository activity).
+name: keepalive-hold
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  hold:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: keepalive
+      - name: hold awake
+        run: |
+          for i in $(seq 1 55); do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 25 https://kahoothack.cv/api/health || true)
+            echo "$(date -u +%FT%TZ) ping $i -> $code"
+            sleep 300
+          done
+      - name: heartbeat commit
+        run: |
+          git config user.name "spectre-keepalive"
+          git config user.email "actions@users.noreply.github.com"
+          echo "$(date -u +%FT%TZ) hold-end" >> heartbeat.log
+          git add heartbeat.log
+          git commit -m "heartbeat $(date -u +%FT%TZ)" || true
+          git push
