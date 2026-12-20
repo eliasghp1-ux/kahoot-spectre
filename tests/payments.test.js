@@ -322,6 +322,22 @@ test("orders survive a restart from orders.json and a paid key stays readable by
   }
 });
 
+test("probe reports every backend reachable", async () => {
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href.includes("/blocks/tip/height")) return { ok: true, status: 200, text: async () => "870000", json: async () => 870000 };
+    if (href.includes("publicnode")) return { ok: true, status: 200, text: async () => JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x1" }) };
+    if (href.includes("solana")) return { ok: true, status: 200, text: async () => JSON.stringify({ jsonrpc: "2.0", id: 1, result: "ok" }) };
+    if (href.includes("ethplorer")) return { ok: true, status: 200, text: async () => "[]" };
+    return { ok: true, status: 200, text: async () => JSON.stringify({ gecko_says: "(V3) To the Moon!" }) };
+  };
+  await withPayments({ fetchImpl }, async ({ payments }) => {
+    const checks = await payments.probe();
+    assert.deepEqual(checks.map((c) => c.id), ["BTC", "LTC", "ETH", "ETH index", "SOL", "rates"]);
+    assert.ok(checks.every((c) => c.ok), JSON.stringify(checks));
+  });
+});
+
 test("a malformed env wallet disables that coin instead of shipping a bad address", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "spectre-pay-"));
   try {

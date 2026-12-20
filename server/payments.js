@@ -510,6 +510,44 @@ export function createPayments({
     return null;
   }
 
+  /** Owner diagnostics: probe every chain backend + the rate source from this host. */
+  async function probe() {
+    const checks = [
+      { id: "BTC", kind: "esplora", url: `${chainApis.btcApi}/blocks/tip/height` },
+      { id: "LTC", kind: "esplora", url: `${chainApis.ltcApi}/blocks/tip/height` },
+      { id: "ETH", kind: "rpc", url: chainApis.ethRpc, body: { jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] } },
+      { id: "ETH index", kind: "json", url: `${chainApis.ethIndexer}/getAddressTransactions/${wallets.ETH || DEFAULT_WALLETS.ETH}?apiKey=freekey` },
+      { id: "SOL", kind: "rpc", url: chainApis.solRpc, body: { jsonrpc: "2.0", id: 1, method: "getHealth", params: [] } },
+      { id: "rates", kind: "json", url: "https://api.coingecko.com/api/v3/ping" },
+    ];
+    const results = [];
+    for (const check of checks) {
+      const started = now();
+      const host = new URL(check.url).host;
+      try {
+        const res = await fetchImpl(check.url, {
+          method: check.body ? "POST" : "GET",
+          headers: {
+            accept: "application/json",
+            "user-agent": "spectre-payments/1.0",
+            ...(check.body ? { "content-type": "application/json" } : {}),
+          },
+          body: check.body ? JSON.stringify(check.body) : undefined,
+          signal: timeoutSignal(),
+        });
+        const text = await res.text();
+        let ok = res.ok;
+        if (ok && check.kind === "esplora") ok = /^\d+$/.test(text.trim());
+        if (ok && check.kind === "rpc") { try { ok = !JSON.parse(text).error; } catch { ok = false; } }
+        if (ok && check.kind === "json") { try { JSON.parse(text); } catch { ok = false; } }
+        results.push({ id: check.id, ok, status: res.status, ms: now() - started, host });
+      } catch (error) {
+        results.push({ id: check.id, ok: false, status: 0, ms: now() - started, host, error: error.message });
+      }
+    }
+    return results;
+  }
+
   async function verifyChain(order, txid) {
     if (order.coin === "BTC") return esploraVerify(order, txid, chainApis.btcApi);
     if (order.coin === "LTC") return esploraVerify(order, txid, chainApis.ltcApi);
@@ -634,5 +672,6 @@ export function createPayments({
     pollPending,
     list,
     stats,
+    probe,
   };
 }

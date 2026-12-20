@@ -34,6 +34,7 @@ import { LICENSE_PLANS } from "./licenses.js";
  *   POST /api/admin/licenses   { count?, plan?, days?, note? }      → { keys, records }
  *   POST /api/admin/licenses/revoke { id? | prefix? }               → { license }
  *   GET  /api/admin/orders                                          → { orders, stats, enabled }
+ *   GET  /api/admin/pay-health                                      → { checks }
  */
 
 /** Module keys accepted by `POST /api/modules` (mirrors `state.modules`). */
@@ -912,6 +913,19 @@ export function createRouter({ store, engine, config, licenses = null, auth = nu
         return;
       }
       respondOk(res, { orders: payments.list(), stats: payments.stats(), enabled: payments.enabled });
+    }),
+  );
+
+  /** Owner diagnostics: can this host reach each chain backend and the rate source? */
+  router.get(
+    apiPaths("/admin/pay-health"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      if (!payments) {
+        respondOk(res, { checks: [] });
+        return;
+      }
+      respondOk(res, { checks: await payments.probe() });
     }),
   );
 
