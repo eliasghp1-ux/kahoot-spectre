@@ -177,12 +177,19 @@ With `autoAnswer: true` every flood bot is forced onto the live key path
 when it trails `question_start`, always answers the correct choice, and skips the humanizer
 delay cap (40–160 ms) so each correct answer lands in the top speed-score band. Without the
 flag flood bots stay on the random blind-guess path (`mode: "random"`).
-With `reactionSpam: true` every bot also gets `record.reactionSpam = true` and a
-`reactionTimers` entry: `reactionTick` calls `session.react(randomReaction)` (id 47,
-`/service/controller`, `{"reactionType":"…"}`) on a jittered 2–5 s cadence (first send
-staggered 0.2–3 s), bumps `record.reactionsSent` / `lastReaction` / `stats.reactionsSent`,
-and re-arms. `stopFlood`, `stopBots(ids)`, session close, `teardownSessions`, `reset`, and
-`shutdown` clear the timers; demo bots with the flag emit 1–3 reactions per 350–900 ms tick.
+With `reactionSpam: true` every bot also gets `record.reactionSpam = true` and is
+attached to the shared `ReactionDirector` (`server/reactions.js`), which owns one
+40 ms timer and paces the whole fleet under Kahoot's 12.5 reactions/s budget:
+each bot waits `N / 12.5 s × 1.15` (jittered 0.95–1.10×), a one-second token
+bucket gives an immediate burst on attach, the least-recently-reacted eligible
+bot reacts next, and `pickReactionType` rotates a weighted 3-type trend without
+back-to-back repeats. Each send calls `session.react(reaction)` (id 47,
+`/service/controller`, `{"reactionType":"…"}`) and bumps `record.reactionsSent` /
+`lastReaction` / `lastReactionAt` / `stats.reactionsSent`; failed sends back off
+600 → 4000 ms. `stopFlood`, `stopBots(ids)`, session close, `teardownSessions`,
+`reset`, and `shutdown` stop or refresh the director; demo bots run the same
+director. The `reactions` state slice publishes `active`, `bots`,
+`playerEstimate`, `ratePerSec`, `cooldownMs`, and `trend`.
 `POST /api/flood/stop` → `stopFlood` → `pool.stop(null)`.
 Per-bot: `POST /api/bots/spawn { count, namePrefix?, nameMode?, nameStyle?, names?, autoAnswer?, reactionSpam?, joinDelayMs?, accuracy?, delayMinMs?, delayMaxMs?, mode? }` and `POST /api/bots/stop { ids? }`.
 Pool events: `bot` (record update), `error` (`{ id, error }`), `empty`.

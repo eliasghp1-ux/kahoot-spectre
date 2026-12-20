@@ -746,6 +746,7 @@ body.auth-locked :focus-visible { outline-color: #111111; }
 .bots-split { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 14px; align-items: start; }
 .reaction-side { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-left: 12px; border-left: 1px solid var(--line); }
 .reaction-side-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.reaction-rate { margin: 0; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 .reaction-feed { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow: auto; }
 .reaction-row {
   display: flex;

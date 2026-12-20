@@ -2,6 +2,7 @@
 // Drives a fully simulated game (no network) so the dashboard, charts, and modules can be exercised.
 
 import { buildBotNames, generateNames } from "./kahoot/names.js";
+import { ReactionDirector } from "./reactions.js";
 
 const DEMO_QUIZ = {
   title: "SPECTRE // Demo Arena",
@@ -66,19 +67,6 @@ const DEMO_QUIZ = {
 
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
-// Mirrors REACTION_TYPES in server/kahoot/session.js — kept local so the demo never touches the wire.
-const DEMO_REACTION_TYPES = Object.freeze([
-  "ThumbsUp",
-  "Clap",
-  "Heart",
-  "Haha",
-  "Wow",
-  "Thinking",
-  "Popper",
-  "Trophy",
-  "Flame",
-  "Victory",
-]);
 
 export async function startDemoSimulation({ store, engine, log }) {
   const timers = new Set();
@@ -92,7 +80,6 @@ export async function startDemoSimulation({ store, engine, log }) {
   let latencyTotal = 0;
   let round = 0;
   let reactions = 0;
-  let reactionLoopRunning = false;
 
   const after = (ms, fn) => {
     if (!running) return null;
@@ -127,7 +114,10 @@ export async function startDemoSimulation({ store, engine, log }) {
     rankBots();
     const alive = demoBots.filter((bot) => bot.status !== "stopped").length;
     store.patch({
-      bots: demoBots.map((bot) => ({ ...bot })),
+      bots: demoBots.map((bot) => {
+        const { reactionJitter, reactionReservedAt, reactionRetryAt, ...visible } = bot;
+        return visible;
+      }),
       stats: {
         ...store.get().stats,
         botsAlive: alive,
@@ -148,6 +138,22 @@ export async function startDemoSimulation({ store, engine, log }) {
       },
     });
   };
+
+  // Same budget-aware director as the live engine, with the demo bots as the pool.
+  const reactionDirector = new ReactionDirector({
+    getBots: () => demoBots,
+    send: (bot, reaction) => {
+      bot.reactionsSent = (Number(bot.reactionsSent) || 0) + 1;
+      bot.lastReaction = reaction;
+      bot.lastReactionAt = Date.now();
+      reactions += 1;
+      sync();
+    },
+    isEligible: (bot) => bot.reactionSpam === true && bot.status !== "stopped",
+    getMainConnected: () => true,
+    onState: (snapshot) => store.set("reactions", snapshot),
+    log,
+  });
 
   const seed = () => {
     const names = generateNames(24, { style: "ghost" });
@@ -175,7 +181,7 @@ export async function startDemoSimulation({ store, engine, log }) {
     latencyTotal = 0;
     round = 0;
     reactions = 0;
-    reactionLoopRunning = false;
+    reactionDirector.stop();
     questionCursor = 0;
 
     store.patch({
@@ -329,31 +335,6 @@ export async function startDemoSimulation({ store, engine, log }) {
     });
   };
 
-  // Demo reaction spam: while at least one bot has reactionSpam on, a short loop drops 1–3
-  // reactions per tick across those bots (staggered 350–900ms) so the side feed visibly moves.
-  const reactionTick = () => {
-    reactionLoopRunning = false;
-    if (!running) return;
-    const spammers = demoBots.filter((bot) => bot.reactionSpam === true && bot.status !== "stopped");
-    if (spammers.length === 0) return;
-    const bursts = Math.min(spammers.length, rand(1, 3));
-    for (let index = 0; index < bursts; index += 1) {
-      const bot = pick(spammers);
-      bot.reactionsSent = (Number(bot.reactionsSent) || 0) + 1;
-      bot.lastReaction = pick(DEMO_REACTION_TYPES);
-      bot.lastReactionAt = Date.now();
-      reactions += 1;
-    }
-    sync();
-    scheduleReactionTick();
-  };
-
-  const scheduleReactionTick = () => {
-    if (!running || reactionLoopRunning) return;
-    reactionLoopRunning = true;
-    after(rand(350, 900), reactionTick);
-  };
-
   const addBots = (count = 10, naming = {}) => {
     const wanted = Math.min(Math.max(1, Number(count) || 1), 120 - demoBots.length);
     if (wanted <= 0) return store.get().bots;
@@ -386,7 +367,9 @@ export async function startDemoSimulation({ store, engine, log }) {
       });
     }
     sync();
-    if (naming.reactionSpam === true) scheduleReactionTick();
+    if (naming.reactionSpam === true) {
+      for (const bot of demoBots.slice(offset)) reactionDirector.attach(bot);
+    }
     log("ok", `Demo · ${wanted} agents joined the lobby${naming.reactionSpam === true ? " · reaction spam" : ""}`);
     return store.get().bots;
   };
@@ -399,6 +382,7 @@ export async function startDemoSimulation({ store, engine, log }) {
       demoBots = demoBots.filter((bot) => !set.has(bot.id));
     }
     sync();
+    reactionDirector.refresh();
     log("info", "Demo · agents removed");
     return store.get().bots;
   };
@@ -407,6 +391,7 @@ export async function startDemoSimulation({ store, engine, log }) {
     demoBots = demoBots.filter((bot) => !bot.flood);
     store.set("modules.flooder", false);
     sync();
+    reactionDirector.refresh();
     return store.get().bots;
   };
 
@@ -422,6 +407,7 @@ export async function startDemoSimulation({ store, engine, log }) {
     },
     stop() {
       running = false;
+      reactionDirector.stop();
       clearTimers();
       store.set("app.demo", false);
       log("info", "Demo arena offline");

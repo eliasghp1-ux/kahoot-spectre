@@ -651,10 +651,20 @@ function renderBots(snapshot) {
   if (stopAll) stopAll.disabled = bots.length === 0;
 }
 
-/** Side feed: latest reaction per bot, newest first, plus the running total. */
+/** Side feed: latest reaction per bot, newest first, plus the running total and director pace. */
 function renderReactions(snapshot) {
   const bots = Array.isArray(snapshot.bots) ? snapshot.bots : [];
   setText("reaction-count", fmtInt(Number(snapshot.stats?.reactionsSent) || 0));
+  const director = snapshot.reactions && typeof snapshot.reactions === "object" ? snapshot.reactions : {};
+  const rate = Number(director.ratePerSec) || 0;
+  const cooldown = Number(director.cooldownMs) || 0;
+  const trend = Array.isArray(director.trend) && director.trend.length ? ` · hot ${director.trend.join(" ")}` : "";
+  setText(
+    "reaction-rate",
+    director.active
+      ? `${rate.toFixed(1)}/s · ${fmtInt(Number(director.bots) || 0)} bots · ${(cooldown / 1000).toFixed(1)}s each${trend}`
+      : "director idle"
+  );
   const active = bots
     .filter((bot) => (Number(bot.reactionsSent) || 0) > 0)
     .sort((a, b) => (Number(b.lastReactionAt) || 0) - (Number(a.lastReactionAt) || 0))

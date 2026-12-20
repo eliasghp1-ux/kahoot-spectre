@@ -6,8 +6,9 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { KahootSession, REACTION_TYPES } from "./kahoot/session.js";
+import { KahootSession } from "./kahoot/session.js";
 import { KeyMap } from "./kahoot/keymap.js";
+import { ReactionDirector, initialReactionState } from "./reactions.js";
 import { BotPool } from "./kahoot/pool.js";
 import { buildBotNames, generateName, generateNames } from "./kahoot/names.js";
 import { fetchGameAnswers, fetchQuiz, resolvePin, searchQuizzes } from "./kahoot/oracle.js";
@@ -53,17 +54,6 @@ const UA_POOL = [
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const randomInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
-
-// Reaction spam pacing: per-bot interval jittered 2–5s, first reaction staggered 0.2–3s after
-// spawn so a flood reads as a crowd instead of one synchronized burst. The controller's
-// anti-spam model punishes sustained sends past its player-scaled rate (maxPlayerRate 25/s,
-// halved) for 10s + 5s per extra burst, so the spread matters more than the raw count.
-const REACTION_MIN_INTERVAL_MS = 2000;
-const REACTION_MAX_INTERVAL_MS = 5000;
-const REACTION_STAGGER_MIN_MS = 200;
-const REACTION_STAGGER_MAX_MS = 3000;
-const REACTION_RETRY_MIN_MS = 1200;
-const REACTION_RETRY_MAX_MS = 2400;
 
 /**
  * Read the quiz's block count out of whichever field the live START_QUIZ payload carries.
@@ -227,7 +217,6 @@ export class SpectreEngine {
     this.floodIds = new Set();
     this.scanAbort = null;
     this.answerTimers = new Map();
-    this.reactionTimers = new Map();
     this.learnedBlocks = new Set();
     this.closingMain = false;
     this.joiningMain = false;
@@ -283,6 +272,16 @@ export class SpectreEngine {
       this.log("warn", `bot ${id} failed: ${error?.message || error}`);
     });
     this.pool.on("empty", () => this.syncBots());
+
+    // One director paces every reaction-spam bot inside Kahoot's game-wide reaction budget
+    // (see server/reactions.js). It reads the pool live and publishes its plan to `state.reactions`.
+    this.reactionDirector = new ReactionDirector({
+      getBots: () => this.pool.bots,
+      send: (record, reaction) => this.sendBotReaction(record, reaction),
+      getMainConnected: () => Boolean(this.mainSession?.connected),
+      onState: (snapshot) => this.store.set("reactions", snapshot),
+      log: (level, message) => this.log(level, message),
+    });
   }
 
   log(level, message) {
@@ -2119,6 +2118,7 @@ export class SpectreEngine {
           rank: Number(content?.rank ?? this.store.get().main.rank),
         },
       });
+      this.reactionDirector.noteRank(Number(content?.rank) || 0);
       this.log("ok", `Game over · rank ${content?.rank ?? "?"} · score ${content?.totalScore ?? "?"}`);
     });
     session.on("close", () => {
@@ -2300,73 +2300,54 @@ export class SpectreEngine {
     this.answerTimers.delete(key);
   }
 
-  /** Arm one reaction-spam tick for a bot, replacing any pending tick for that bot. */
-  scheduleReaction(record, delay) {
-    this.clearReactionTimer(record.id);
-    const timer = setTimeout(() => {
-      this.reactionTimers.delete(record.id);
-      void this.reactionTick(record);
-    }, Math.max(0, delay));
-    timer.unref?.();
-    this.reactionTimers.set(record.id, timer);
-  }
-
-  /** Cancel one bot's pending reaction tick. */
-  clearReactionTimer(id) {
-    const timer = this.reactionTimers.get(id);
-    if (timer) clearTimeout(timer);
-    this.reactionTimers.delete(id);
-  }
-
-  /** Cancel pending reaction ticks for the given ids (or every bot when ids is null). */
+  /**
+   * Cancel reaction pacing for the given ids, or the whole director when ids is null.
+   * The director owns a single shared timer, so per-id cleanup only drops those records'
+   * reservations; the next sync stops the loop once no eligible spam bots remain.
+   */
   clearReactionTimers(ids = null) {
     if (ids == null) {
-      for (const timer of this.reactionTimers.values()) clearTimeout(timer);
-      this.reactionTimers.clear();
+      this.reactionDirector.stop();
       return;
     }
     const list = Array.isArray(ids) ? ids : ids instanceof Set ? [...ids] : [ids];
-    for (const id of list) this.clearReactionTimer(id);
+    const wanted = new Set(list);
+    for (const record of this.pool.bots) {
+      if (!wanted.has(record.id)) continue;
+      record.reactionReservedAt = null;
+      record.reactionRetryAt = 0;
+    }
+    this.reactionDirector.refresh();
   }
 
-  /** Turn on reaction spam for one bot record and stagger its first send. */
+  /** Turn on reaction spam for one bot record and register it with the director. */
   startReactionSpam(record) {
     if (!record) return;
     record.reactionSpam = true;
     record.reactionsSent = Number(record.reactionsSent) || 0;
     record.lastReaction = record.lastReaction ?? null;
-    this.scheduleReaction(record, randomInt(REACTION_STAGGER_MIN_MS, REACTION_STAGGER_MAX_MS));
+    this.reactionDirector.attach(record);
   }
 
   /**
-   * One reaction send for a bot: pick a random ReactionType, publish id 47, count it, then
-   * re-arm with a fresh 2–5s jitter. Stops permanently when the bot leaves the pool, is
-   * stopped/dead, or has reaction spam switched off; retries later while the socket is down.
+   * One reaction publish for a bot, called by the ReactionDirector. Counts the send on the
+   * record and in `stats.reactionsSent`; rejects so the director can back off on failure.
    */
-  async reactionTick(record) {
-    if (!record || record.reactionSpam !== true) return;
-    if (!this.pool.bots.includes(record) || record.status === "stopped" || record.status === "dead") return;
-    const session = record.session;
+  async sendBotReaction(record, reaction) {
+    const session = record?.session;
     if (!session || !session.connected) {
-      this.scheduleReaction(record, randomInt(REACTION_RETRY_MIN_MS, REACTION_RETRY_MAX_MS));
-      return;
+      const error = new Error("bot session is not connected");
+      error.code = "NOT_CONNECTED";
+      throw error;
     }
-    const reaction = pick(REACTION_TYPES);
-    try {
-      await session.react(reaction);
-      record.reactionsSent = (Number(record.reactionsSent) || 0) + 1;
-      record.lastReaction = reaction;
-      record.lastReactionAt = Date.now();
-      this.store.update((draft) => {
-        draft.stats.reactionsSent = (Number(draft.stats.reactionsSent) || 0) + 1;
-      });
-      this.syncBots();
-    } catch (error) {
-      this.log("debug", `Bot ${record.name} reaction failed: ${error?.message || error}`);
-    }
-    if (record.reactionSpam !== true || record.status === "stopped" || record.status === "dead") return;
-    if (!this.pool.bots.includes(record)) return;
-    this.scheduleReaction(record, randomInt(REACTION_MIN_INTERVAL_MS, REACTION_MAX_INTERVAL_MS));
+    await session.react(reaction);
+    record.reactionsSent = (Number(record.reactionsSent) || 0) + 1;
+    record.lastReaction = reaction;
+    record.lastReactionAt = Date.now();
+    this.store.update((draft) => {
+      draft.stats.reactionsSent = (Number(draft.stats.reactionsSent) || 0) + 1;
+    });
+    this.syncBots();
   }
 
   sendMainAnswer(payloadOrChoice, blockIndex, { source, delay }) {
@@ -2493,6 +2474,7 @@ export class SpectreEngine {
         draft.stats.accuracy = total > 0 ? Math.round((draft.stats.correct / total) * 1000) / 10 : 0;
       }
     });
+    this.reactionDirector.noteRank(Number(content?.rank) || 0);
 
     const revealedQuestion = this.store.get().question;
     const revealLive = this.liveSnapshot(revealedQuestion.blockIndex, revealedQuestion.questionIndex);
@@ -2657,7 +2639,6 @@ export class SpectreEngine {
       this.updateBot(record.id, { status: "live" });
     });
     session.on("close", () => {
-      this.clearReactionTimer(record.id);
       this.updateBot(record.id, { status: "dead" });
     });
     session.on("error", (error) => {
@@ -2871,6 +2852,7 @@ export class SpectreEngine {
       : [];
     record.score = Number(content?.totalScore ?? record.score) || 0;
     record.rank = Number(content?.rank ?? record.rank) || null;
+    this.reactionDirector.noteRank(Number(record.rank) || 0);
     if (!(content?.hasAnswer === false && content?.isCorrect === undefined)) {
       record.lastCorrect = Boolean(content?.isCorrect);
     }
@@ -2936,6 +2918,7 @@ export class SpectreEngine {
         botsTotal: bots.length,
       },
     });
+    this.reactionDirector?.refresh();
   }
 
   async stopBots(ids = null) {
@@ -3103,6 +3086,7 @@ export class SpectreEngine {
     this.clearAnswerTimer("main");
     for (const key of [...this.answerTimers.keys()]) this.clearAnswerTimer(key);
     this.clearReactionTimers();
+    this.reactionDirector.resetObservedRank();
     await this.closeMain();
     this.pool.stop();
     this.syncBots();
@@ -3200,6 +3184,7 @@ export class SpectreEngine {
         questionsSeen: 0,
       };
       draft.recon = { running: false, scanned: 0, found: [], startedAt: null };
+      draft.reactions = initialReactionState();
       draft.settings = settings;
     });
     this.log("info", "Session reset");

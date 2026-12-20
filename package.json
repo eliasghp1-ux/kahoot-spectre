@@ -1,6 +1,6 @@
 {
   "name": "kahoot-spectre",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "private": true,
   "type": "module",
   "description": "SPECTRE — kahoothack.cv local-first live Kahoot control console",

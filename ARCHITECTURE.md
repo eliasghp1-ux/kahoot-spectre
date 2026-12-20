@@ -114,7 +114,7 @@ kahoot-spectre/
     dashboard.test.js           (v1.1.0 — landing, three-tab console, vault ids, stealth palette isolation, grayscale CSS, hashed assets)
     pinonly.test.js             (v1.1.0 — live key extraction + PIN-only engine against the mock)
     flood.autoanswer.test.js    (v1.1.0 — flood auto-answer toggle: API validation, live key path, demo perfect score)
-    reactions.test.js           (v1.1.0 — reaction spammer: id-47 packet, session.react(), engine loop, demo emission)
+    reactions.test.js           (v1.2.8 — ReactionDirector: budget math, token bucket, backoff, engine/demo wiring)
     integration.mock.test.js    (agent 20)
     helpers/mockKahoot.js       (agent 20)
 ```
@@ -619,18 +619,31 @@ State exposes `autoAnswer` on each bot; demo simulation bots with
 `startFlood` without the flag keeps the random blind-guess path.
 
 Reaction spam: `startFlood({ reactionSpam: true })` (or `spawnBots`) sets
-`record.reactionSpam = true` and arms `engine.reactionTimers` (one timer per bot,
-keyed by record id) via `startReactionSpam`. Each `reactionTick` waits for a
-connected session, picks a random `REACTION_TYPES` value, calls
-`session.react(reaction)` — id `47`, `/service/controller`, content
-`{"reactionType":"…"}` — increments `record.reactionsSent`,
-`record.lastReaction`, `record.lastReactionAt` and `stats.reactionsSent`, then
-re-arms with a fresh 2–5 s jitter (first send staggered 0.2–3 s; a down socket
-retries at 1.2–2.4 s). Timers are cleared on `stopFlood`, `stopBots`,
-session close, `teardownSessions`, `reset`, and `shutdown`. State exposes
-`reactionSpam`, `reactionsSent`, `lastReaction`, `lastReactionAt` on each bot.
-Demo simulation bots with `reactionSpam` emit 1–3 reactions per 350–900 ms tick
-across the spam bots and stop once no spam bots remain.
+`record.reactionSpam = true` and hands the record to `engine.reactionDirector`
+(`server/reactions.js`), one budget-aware scheduler for the whole fleet. Kahoot's
+controller bundle throttles reactions per player with a cooldown of
+`N / (maxPlayerRate / 2)` = `N / 12.5 s` and punishes sustained excess for
+`10 s + 5 s × (min(spamCount, 3) - 1)`; adding bots does not raise the budget,
+because every extra bot also raises `N`. The director therefore keeps one shared
+40 ms timer (`unref`'d) and paces a single stream: `estimatePlayerCount` takes
+`max(bots + max(6, bots) + main, ceil(observedRank × 1.08))` (rank comes from
+`noteRank` on question reveals and game over), `perBotCooldownMs` applies the
+bundle's fair-share cooldown with a 1.15 safety margin, and `fleetRatePerSec`
+caps the aggregate at `12.5 / 1.15` per second. A token bucket sized to one
+second of that rate bursts immediately when spam bots attach, then holds each
+bot to its own jittered cooldown (0.95–1.10×, assigned once). The
+least-recently-reacted eligible bot reacts next (round-robin fairness),
+`pickReactionType` excludes the previous emoji and weights a 3-type trend set
+that rotates every 14 s (4× weight). Sends call
+`sendBotReaction` → `session.react(reaction)` — id `47`, `/service/controller`,
+content `{"reactionType":"…"}` — and bump `record.reactionsSent`,
+`record.lastReaction`, `record.lastReactionAt`, `stats.reactionsSent`. A failed
+send pauses that bot for 1.5 s and the director backs off globally 600 ms → 1200
+→ 2400 → 4000 ms until a send succeeds. The published `reactions` state slice
+(`active`, `bots`, `playerEstimate`, `ratePerSec`, `cooldownMs`, `trend`) drives
+the dashboard pace readout. `stopFlood`, `stopBots`, `teardownSessions`,
+`reset`, and `shutdown` stop the director or refresh it; demo simulation bots
+run the same director and stop once no spam bots remain.
 
 ## DOM contract (dashboard)
 

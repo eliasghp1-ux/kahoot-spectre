@@ -117,6 +117,7 @@ function createInitialState(version, startedAt) {
       timeAvailable: 0, status: "idle", source: "none",
     },
     bots: [],
+    reactions: { active: false, bots: 0, playerEstimate: 0, ratePerSec: 0, cooldownMs: 0, trend: [] },
     modules: {
       autoAnswer: true, flooder: false, swarm: true, humanizer: true,
       adaptiveKey: true, autoRejoin: true, blindGuess: false,

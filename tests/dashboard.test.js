@@ -72,10 +72,14 @@ test("flooder reaction-spam toggle and side reaction feed are wired from the UI 
   assert.match(html, /id="flood-reactions-row"/);
   assert.match(html, /id="reaction-feed"/, "side reaction feed exists");
   assert.match(html, /id="reaction-count"/, "reaction total exists");
+  assert.match(html, /id="reaction-rate"/, "director pace readout exists");
   assert.match(html, /id="reaction-empty"/, "reaction feed empty state exists");
   assert.match(js, /function readReactionSpam\(\)/);
   assert.match(js, /function toggleFloodReactions\(\)/);
   assert.match(js, /function renderReactions\(snapshot\)/);
+  assert.match(js, /snapshot\.reactions/, "renderReactions reads the director state slice");
+  assert.match(js, /"reaction-rate"/, "renderReactions updates the pace readout");
+  assert.match(js, /director idle/, "idle readout for the director");
   assert.match(js, /renderReactions, renderLogs/, "reaction feed is part of the render pipeline");
   const floodStart = js.slice(js.indexOf("async function startFlood"), js.indexOf("async function spawnPool"));
   assert.match(floodStart, /reactionSpam/, "startFlood sends the toggle");

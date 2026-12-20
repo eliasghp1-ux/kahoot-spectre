@@ -389,10 +389,16 @@ them: `createCooldownSelectors(reactionsSelector, { maxPlayerRate: 25/1e3 })`, w
 `defaultPunishSpamTimeWindow = 1e4`, `defaultPunishmentPerSpam = 5e3`,
 `defaultWorstCaseControllerInterval = 1e4`. The cooldown scales with the number of connected
 players (`controllerEstimateCount / (maxPlayerRate / 2) - lastInterval` — ≈2.4 s at 30 players),
-and exceeding the sustained rate is punished for `10 s + 5 s × (min(spamCount, 3) - 1)`. The bot
-spammer therefore jitters every bot independently: first reaction 0.2–3 s after spawn, then a
-random 2–5 s gap per bot (`engine.js` `reactionTick`), which keeps each bot far below its
-cooldown while a crowd still produces a steady stream on the host's side panel.
+and exceeding the sustained rate is punished for `10 s + 5 s × (min(spamCount, 3) - 1)`. Because
+the game-wide budget is fixed (`maxPlayerRate / 2` = 12.5 reactions/s) and extra bots also raise
+`N`, adding bots never raises throughput — it only shrinks each bot's share. The bot spammer
+therefore runs one `ReactionDirector` (`server/reactions.js`): it estimates `N` as
+`max(bots + max(6, bots) + main, ceil(observedRank × 1.08))`, gives every bot the fair-share
+cooldown `N / 12.5 s × 1.15` with a fixed 0.95–1.10× jitter, and paces the fleet through a
+one-second token bucket (burst on attach, then steady). The least-recently-reacted eligible bot
+reacts next, emoji come from `pickReactionType` (no back-to-back repeat, a rotating 3-type trend
+set weighted 4×), and failed sends back off 600 ms → 4000 ms. The published `reactions` state
+slice carries `active`, `bots`, `playerEstimate`, `ratePerSec`, `cooldownMs`, and `trend`.
 
 ---
 

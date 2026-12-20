@@ -181,7 +181,7 @@
         <li><span class="ix-name">Auto-answering player</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">Your own account answers correctly the instant a question opens, inside the fastest score band the game gives out.</span></li>
         <li><span class="ix-name">Bot flooder</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">Up to 200 throwaway players per flood, with custom prefixes, pasted name lists, or styled random names.</span></li>
         <li><span class="ix-name">Perfect-score bots</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">Flip auto-answer and every bot answers from the live key — the leaderboard turns into your lobby.</span></li>
-        <li><span class="ix-name">Reaction spam</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">Every bot spams Kahoot reactions on the side panel, staggered every 2 to 5 seconds, so the host sees a crowd going wild.</span></li>
+        <li><span class="ix-name">Reaction spam</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">Every bot feeds one budget-aware reaction stream tuned to Kahoot's anti-spam rate — continuous reactions on the host's side panel without tripping the spam timer.</span></li>
         <li><span class="ix-name">Kahoot disguise</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">A full-screen, pixel-true Kahoot player UI — tab title, favicon and colours included — so nobody next to you sees a cheat tool.</span></li>
       </ul>
     </section>
@@ -568,7 +568,7 @@
           <div class="module" id="flood-reactions-row">
             <div>
               <span class="module-title">reaction spam</span>
-              <p class="module-sub muted">every flood bot spams reactions on the side — random 2–5s cadence</p>
+              <p class="module-sub muted">every flood bot joins one budget-paced stream — continuous reactions, kept under Kahoot's spam rate</p>
             </div>
             <button type="button" class="switch" id="flood-reactions" role="switch" aria-checked="false" aria-label="spam reactions from flood bots"></button>
           </div>
@@ -598,6 +598,7 @@
                 <span class="label">reactions</span>
                 <span class="mono muted" id="reaction-count">0</span>
               </div>
+              <p class="reaction-rate mono muted" id="reaction-rate">director idle</p>
               <div class="reaction-feed" id="reaction-feed"></div>
               <p class="empty reaction-empty" id="reaction-empty">no reactions yet — turn on reaction spam.</p>
             </aside>
