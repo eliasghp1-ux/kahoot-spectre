@@ -350,6 +350,10 @@ function setPanel(name, options = {}) {
     panel.classList.toggle("active", on);
     panel.hidden = !on;
   }
+  if (next === "admin" && currentUser?.role === "owner") {
+    // Opening the console pulls a fresh roster so online counts and bans are current.
+    refreshAdmin();
+  }
   if (next === "play" && logFollow) {
     const logHost = byId("log-list");
     if (logHost) logHost.scrollTop = logHost.scrollHeight;
@@ -1853,9 +1857,10 @@ let adminUsers = [];
 /** @type {{total?:number,owners?:number,banned?:number,online?:number,activeLicenses?:number}|null} */
 let adminStats = null;
 
-/** @param {number} timestamp */
+/** Accepts epoch milliseconds or an ISO timestamp string (announcement `at`, ban `bannedAt`). */
+/** @param {number|string} timestamp */
 function fmtWhen(timestamp) {
-  const ms = Number(timestamp);
+  const ms = typeof timestamp === "number" ? timestamp : Date.parse(String(timestamp));
   if (!Number.isFinite(ms) || ms <= 0) return "—";
   const date = new Date(ms);
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;

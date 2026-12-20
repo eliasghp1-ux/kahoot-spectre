@@ -252,3 +252,62 @@ test("share card: og/twitter meta, canonical, og-card.png served, and X share li
   assert.ok(png.length > 20_000, "og-card.png carries the rendered ad card");
   assert.match(css, /\.land-foot \.land-share/);
 });
+
+test("owner admin console + announcement banner are wired", () => {
+  for (const id of [
+    "announcement-bar", "announcement-level", "announcement-text", "announcement-meta", "announcement-dismiss",
+    "admin-broadcast-text", "admin-broadcast-level", "admin-broadcast-send", "admin-broadcast-count",
+    "admin-announcements", "admin-announcements-empty", "admin-announcements-clear",
+    "admin-stats", "admin-stat-total", "admin-stat-online", "admin-stat-active", "admin-stat-banned", "admin-stat-owners",
+    "admin-online", "admin-refresh", "admin-users", "admin-users-empty", "admin-users-count", "admin-ban-reason",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
+  }
+  assert.match(html, /id="tab-admin"[^>]*hidden/, "admin tab starts hidden");
+  assert.match(html, /id="panel-admin"[^>]*hidden/, "admin panel starts hidden");
+  assert.match(html, /id="announcement-bar"[^>]*hidden/, "announcement banner starts hidden");
+
+  // WS: live broadcasts reach the banner; owner-side denials lock or notify the console.
+  assert.match(js, /frame\.type === "announcement"\) handleAnnouncement\(frame\.data\)/);
+  assert.match(js, /socketDenied === "banned by owner"\) lockApp\("this account has been banned"\)/);
+  assert.match(js, /socketDenied === "kicked by owner"\)/);
+  assert.match(js, /lockApp\("session ended by the owner — sign in again"\)/);
+
+  // Owner gating: setPanel refuses admin for non-owners; syncAccount hides the tab; tab open refreshes the roster.
+  assert.match(js, /const allowed = name !== "admin" \|\| currentUser\?\.role === "owner"/);
+  assert.match(js, /adminTab\.hidden = !isOwner/);
+  assert.match(js, /if \(next === "admin" && currentUser\?\.role === "owner"\) \{[\s\S]*?refreshAdmin\(\);/);
+  assert.match(js, /if \(currentUser\?\.role === "owner"\) \{\s*loadLicenses\(\);\s*loadAdminUsers\(\);\s*\}[\s\S]*?loadAnnouncements\(\);/);
+
+  for (const fn of [
+    "renderAnnouncementBar", "dismissAnnouncement", "handleAnnouncement", "loadAnnouncements", "updateBroadcastCount",
+    "sendBroadcast", "renderAdminAnnouncements", "deleteAnnouncement", "clearAnnouncements", "userPlanLabel",
+    "renderAdminStats", "renderAdminUsers", "loadAdminUsers", "refreshAdmin", "banUser", "unbanUser", "kickUser",
+    "setUserRole", "resetUserPassword", "grantUserLicense", "revokeUserLicense", "deleteUser",
+  ]) {
+    assert.match(js, new RegExp(`function ${fn}\\(`), `${fn} exists`);
+  }
+  for (const route of [
+    "/api/announcements", "/api/admin/announcements", "/api/admin/announcements/clear", "/api/admin/announcements/",
+    "/api/admin/users", "/api/admin/users/ban", "/api/admin/users/unban", "/api/admin/users/kick", "/api/admin/users/role",
+    "/api/admin/users/password", "/api/admin/users/license", "/api/admin/users/revoke-license", "/api/admin/users/delete",
+  ]) {
+    assert.ok(js.includes(`"${route}`) || js.includes(route), `route ${route} referenced`);
+  }
+  assert.match(js, /\["admin-broadcast-send", \(\) => sendBroadcast\(byId\("admin-broadcast-send"\)\)\]/);
+  assert.match(js, /\["admin-announcements-clear", clearAnnouncements\]/);
+  assert.match(js, /\["admin-refresh", refreshAdmin\]/);
+  assert.match(js, /\["announcement-dismiss", dismissAnnouncement\]/);
+  assert.match(js, /bind\("admin-broadcast-text", "input", updateBroadcastCount\)/);
+
+  // fmtWhen must accept the ISO `at` string the server stores (not only epoch ms).
+  assert.match(js, /typeof timestamp === "number" \? timestamp : Date\.parse\(String\(timestamp\)\)/);
+  assert.match(js, /fmtWhen\(item\.at\)/);
+  assert.match(js, /fmtWhen\(Date\.parse\(user\.bannedAt\)\)/);
+
+  // Admin CSS: grayscale tokens only, scoped panel rules, user row grid.
+  assert.match(css, /\.announce \{/);
+  assert.match(css, /\.announce\[data-level="alert"\]/);
+  assert.match(css, /\.panel\[data-panel="admin"\]/);
+  assert.match(css, /\.user-row/);
+});
