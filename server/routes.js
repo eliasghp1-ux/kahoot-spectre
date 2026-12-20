@@ -33,6 +33,7 @@ import { LICENSE_PLANS } from "./licenses.js";
  *   GET  /api/admin/licenses                                        → { licenses, stats, plans, access }
  *   POST /api/admin/licenses   { count?, plan?, days?, note? }      → { keys, records }
  *   POST /api/admin/licenses/revoke { id? | prefix? }               → { license }
+ *   GET  /api/admin/orders                                          → { orders, stats, enabled }
  */
 
 /** Module keys accepted by `POST /api/modules` (mirrors `state.modules`). */
@@ -62,7 +63,7 @@ const QUIZ_ID_PATTERNS = Object.freeze([
 ]);
 
 /** Fallback version when the snapshot carries none. */
-const DEFAULT_VERSION = "1.1.1";
+const DEFAULT_VERSION = "1.2.0";
 
 /**
  * Numeric setting ranges, mirroring `server/config.js` so the API never accepts a
@@ -513,7 +514,7 @@ function resolveStoppedCount(result, beforeBots, afterBots) {
  * @param {{store: {get: Function, patch: Function, set: Function}, engine: Record<string, any>, config: Record<string, any>}} deps
  * @returns {import("express").Router}
  */
-export function createRouter({ store, engine, config, licenses = null, auth = null, access = "closed" } = {}) {
+export function createRouter({ store, engine, config, licenses = null, auth = null, access = "closed", payments = null } = {}) {
   if (!store || typeof store.get !== "function") {
     throw new TypeError("createRouter requires a store with get()");
   }
@@ -897,6 +898,20 @@ export function createRouter({ store, engine, config, licenses = null, auth = nu
         }
       }
       respondOk(res, { license: revoked });
+    }),
+  );
+
+  /* ------------------------------------------------------------ owner: orders */
+
+  router.get(
+    apiPaths("/admin/orders"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      if (!payments) {
+        respondOk(res, { orders: [], stats: { total: 0, pending: 0, paid: 0, expired: 0 }, enabled: false });
+        return;
+      }
+      respondOk(res, { orders: payments.list(), stats: payments.stats(), enabled: payments.enabled });
     }),
   );
 

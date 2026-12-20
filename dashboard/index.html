@@ -5,8 +5,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="dark" />
-  <meta name="theme-color" content="#000000" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#111111" />
   <meta name="description" content="SPECTRE — live Kahoot answer key, auto-answering player, bot flooder with reaction spam, and a disguise that looks exactly like the game." />
   <meta name="spectre-stealth" content="__STEALTH_VERSION__" />
   <title>SPECTRE — win every Kahoot</title>
@@ -18,162 +18,267 @@
   <!-- ── landing (shown while signed out) ─────────────────────────────── -->
   <div id="landing" class="landing">
     <nav class="land-nav" aria-label="site">
-      <span class="land-brand">SPECTRE<span class="brand-mark" aria-hidden="true">//</span></span>
+      <a class="land-brand" href="#landing">SPECTRE</a>
       <div class="land-links">
         <a href="#how">how it works</a>
         <a href="#features">features</a>
         <a href="#pricing">pricing</a>
         <a href="#faq">faq</a>
-        <button type="button" class="btn btn-primary btn-sm" id="landing-enter">open console</button>
+        <button type="button" class="btn btn-ink btn-sm" id="landing-enter">open console</button>
       </div>
     </nav>
 
     <header class="land-hero">
       <div class="land-copy">
-        <span class="land-kicker">live kahoot companion · undetectable on screen</span>
-        <h1 class="land-h1">every answer, every bot,<br />zero suspicion.</h1>
-        <p class="land-lead">Lock a game PIN and SPECTRE reads the live question stream: correct answers in your hand before the tiles finish loading, a lobby full of bots when you want chaos, and a disguise button that turns the whole tab into the game itself.</p>
+        <p class="land-kicker">Kahoot answer key — works on any public or private game</p>
+        <h1 class="land-h1">Every answer, before the tiles finish loading.</h1>
+        <p class="land-lead">Type the game PIN and SPECTRE reads the live question stream: the correct tile is marked in your hand while the timer is still full. Want noise instead? Send a lobby of bots, spam reactions, or press one button to turn the tab into the game itself.</p>
         <div class="land-cta">
-          <a class="btn btn-primary" href="#pricing">get access</a>
-          <a class="btn btn-ghost" href="#how">see how it works</a>
+          <a class="btn btn-ink" href="#pricing">get access — from €3</a>
+          <a class="btn btn-line" href="#how">how it works</a>
         </div>
-        <dl class="land-stats">
-          <div><dt>answer latency</dt><dd>&lt; 1 s</dd></div>
-          <div><dt>bots per flood</dt><dd>200</dd></div>
-          <div><dt>looks like</dt><dd>kahoot</dd></div>
-        </dl>
+        <p class="land-footnote">No install. No quiz ID. One key opens one account.</p>
+
+        <figure class="specimen" aria-label="what a live question looks like in the console">
+          <div class="specimen-head">
+            <span>Question 4 of 12</span>
+            <span class="specimen-timer">0:06 left</span>
+          </div>
+          <p class="specimen-q">Which planet has the most moons?</p>
+          <div class="specimen-tiles" aria-hidden="true">
+            <div class="specimen-tile"><i class="shape shape-tri"></i>Venus</div>
+            <div class="specimen-tile"><i class="shape shape-dia"></i>Mars</div>
+            <div class="specimen-tile"><i class="shape shape-cir"></i>Saturn</div>
+            <div class="specimen-tile"><i class="shape shape-sq"></i>Mercury</div>
+          </div>
+          <figcaption class="specimen-stamp">key: Saturn ✓</figcaption>
+        </figure>
       </div>
 
       <!-- access panel: the existing auth gate, embedded in the hero -->
       <div id="auth-screen" class="auth-screen" hidden>
         <div class="auth-box">
-          <div class="auth-brand">
-            <span class="auth-mark" aria-hidden="true">//</span>
+          <div class="auth-top">
             <span class="auth-word">SPECTRE</span>
+            <span class="auth-serial">access card</span>
           </div>
-          <h2 class="auth-title" id="auth-heading">sign in to your console</h2>
-          <p class="auth-copy" id="auth-copy">One account per key. Sign in to lock a PIN and start playing.</p>
+          <div class="auth-body">
+            <h2 class="auth-title" id="auth-heading">sign in to your console</h2>
+            <p class="auth-copy" id="auth-copy">One account per key. Sign in to lock a PIN and start playing.</p>
 
-          <div class="auth-tabs" id="auth-tabs" role="tablist" aria-label="account mode">
-            <button type="button" class="auth-tab active" id="auth-login-tab" data-auth-tab="login" role="tab" aria-selected="true">sign in</button>
-            <button type="button" class="auth-tab" id="auth-register-tab" data-auth-tab="register" role="tab" aria-selected="false">create account</button>
+            <div class="auth-tabs" id="auth-tabs" role="tablist" aria-label="account mode">
+              <button type="button" class="auth-tab active" id="auth-login-tab" data-auth-tab="login" role="tab" aria-selected="true">sign in</button>
+              <button type="button" class="auth-tab" id="auth-register-tab" data-auth-tab="register" role="tab" aria-selected="false">create account</button>
+            </div>
+
+            <form id="auth-form" class="auth-form" novalidate autocomplete="on">
+              <label class="field">
+                <span class="label">username</span>
+                <input class="input mono" id="auth-username" name="username" type="text" maxlength="24" autocomplete="username" spellcheck="false" autocapitalize="none" required />
+              </label>
+
+              <label class="field hidden" id="auth-display-field">
+                <span class="label">display name</span>
+                <input class="input" id="auth-display" name="displayName" type="text" maxlength="32" autocomplete="nickname" placeholder="optional" />
+              </label>
+
+              <label class="field">
+                <span class="label">password</span>
+                <input class="input" id="auth-password" name="password" type="password" maxlength="200" autocomplete="current-password" required />
+                <span class="auth-hint" id="auth-hint">10 characters minimum</span>
+              </label>
+
+              <label class="field hidden" id="auth-confirm-field">
+                <span class="label">confirm password</span>
+                <input class="input" id="auth-confirm" name="confirm" type="password" maxlength="200" autocomplete="new-password" />
+              </label>
+
+              <label class="field hidden" id="auth-license-field">
+                <span class="label">license key</span>
+                <input class="input mono" id="auth-license" name="licenseKey" type="text" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="SPECTRE-XXXXX-XXXXX-XXXXX" />
+                <span class="auth-hint" id="auth-license-hint">the key you were sent — it becomes this account's access</span>
+              </label>
+
+              <p class="auth-error hidden" id="auth-error" role="alert"></p>
+
+              <button class="btn btn-primary auth-submit" id="auth-submit" type="submit">sign in</button>
+            </form>
+
+            <p class="auth-note" id="auth-note">keys are issued by the operator</p>
           </div>
-
-          <form id="auth-form" class="auth-form" novalidate autocomplete="on">
-            <label class="field">
-              <span class="label">username</span>
-              <input class="input mono" id="auth-username" name="username" type="text" maxlength="24" autocomplete="username" spellcheck="false" autocapitalize="none" required />
-            </label>
-
-            <label class="field hidden" id="auth-display-field">
-              <span class="label">display name</span>
-              <input class="input" id="auth-display" name="displayName" type="text" maxlength="32" autocomplete="nickname" placeholder="optional" />
-            </label>
-
-            <label class="field">
-              <span class="label">password</span>
-              <input class="input" id="auth-password" name="password" type="password" maxlength="200" autocomplete="current-password" required />
-              <span class="auth-hint" id="auth-hint">10 characters minimum</span>
-            </label>
-
-            <label class="field hidden" id="auth-confirm-field">
-              <span class="label">confirm password</span>
-              <input class="input" id="auth-confirm" name="confirm" type="password" maxlength="200" autocomplete="new-password" />
-            </label>
-
-            <label class="field hidden" id="auth-license-field">
-              <span class="label">license key</span>
-              <input class="input mono" id="auth-license" name="licenseKey" type="text" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="SPECTRE-XXXXX-XXXXX-XXXXX" />
-              <span class="auth-hint" id="auth-license-hint">the key you were sent — it becomes this account's access</span>
-            </label>
-
-            <p class="auth-error hidden" id="auth-error" role="alert"></p>
-
-            <button class="btn btn-primary auth-submit" id="auth-submit" type="submit">sign in</button>
-          </form>
-
-          <p class="auth-note" id="auth-note">keys are issued by the operator</p>
         </div>
       </div>
     </header>
 
     <section class="land-section" id="how" aria-label="how it works">
-      <h2 class="land-h2">three steps. that's it.</h2>
-      <div class="land-steps">
-        <article class="land-step">
-          <span class="step">1</span>
-          <h3>lock the PIN</h3>
-          <p>The host shares a game PIN. Type it in — SPECTRE joins the live stream and starts reading every question the moment it appears.</p>
-        </article>
-        <article class="land-step">
-          <span class="step">2</span>
-          <h3>play or flood</h3>
-          <p>Answer as yourself with the correct tile highlighted, or send a lobby of bots with custom names, auto-answers and reaction spam.</p>
-        </article>
-        <article class="land-step">
-          <span class="step">3</span>
-          <h3>look innocent</h3>
-          <p>One button swaps the tab to a pixel-true Kahoot player screen — real question, real timer, real tiles. Press Esc and the console is back.</p>
-        </article>
+      <div class="land-sec-head">
+        <span class="land-sec-no">01</span>
+        <h2 class="land-h2">Three steps, in order.</h2>
       </div>
+      <ol class="steps">
+        <li class="step-row">
+          <span class="step-n">1</span>
+          <div class="step-copy">
+            <h3>Lock the PIN</h3>
+            <p>The host puts a game PIN on the board. Type it in — SPECTRE joins the live stream and starts reading every question the moment it appears.</p>
+          </div>
+          <span class="step-meta">about 2 seconds</span>
+        </li>
+        <li class="step-row">
+          <span class="step-n">2</span>
+          <div class="step-copy">
+            <h3>Play it straight, or flood the lobby</h3>
+            <p>Your own player answers from the live key inside the top speed band. Or send up to 200 bots with custom names, auto-answers and reaction spam.</p>
+          </div>
+          <span class="step-meta">one PIN, one click</span>
+        </li>
+        <li class="step-row">
+          <span class="step-n">3</span>
+          <div class="step-copy">
+            <h3>Look innocent</h3>
+            <p>One button swaps the tab to a pixel-true Kahoot player screen — real question, real timer, real tiles. Press Esc and the console is back.</p>
+          </div>
+          <span class="step-meta">Esc to return</span>
+        </li>
+      </ol>
     </section>
 
     <section class="land-section" id="features" aria-label="features">
-      <h2 class="land-h2">everything in the console</h2>
-      <div class="land-grid">
-        <article class="land-feature"><h3>live answer key</h3><p>Correct answer read straight from the game stream — no quiz ID, no lookup, works on any public or private Kahoot.</p></article>
-        <article class="land-feature"><h3>auto-answering player</h3><p>Your own account answers correctly the instant the question opens, inside the top speed-score band.</p></article>
-        <article class="land-feature"><h3>bot flooder</h3><p>Up to 200 throwaway players per flood with custom prefixes, pasted name lists, or styled random names.</p></article>
-        <article class="land-feature"><h3>perfect-score bots</h3><p>Flip auto-answer and every bot answers from the live key — the leaderboard turns into your lobby.</p></article>
-        <article class="land-feature"><h3>reaction spam</h3><p>Every bot spams Kahoot reactions on the side panel, staggered 2–5 s, so the host sees a crowd going wild.</p></article>
-        <article class="land-feature"><h3>kahoot disguise</h3><p>A full-screen, pixel-true Kahoot player UI — tab title, favicon and colours included — so nobody next to you sees a cheat tool.</p></article>
+      <div class="land-sec-head">
+        <span class="land-sec-no">02</span>
+        <h2 class="land-h2">What is in the console</h2>
       </div>
+      <ul class="index-list">
+        <li><span class="ix-name">Live answer key</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">The correct answer read straight from the game stream — no quiz ID, no lookup, works on public and private Kahoots alike.</span></li>
+        <li><span class="ix-name">Auto-answering player</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">Your own account answers correctly the instant a question opens, inside the fastest score band the game gives out.</span></li>
+        <li><span class="ix-name">Bot flooder</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">Up to 200 throwaway players per flood, with custom prefixes, pasted name lists, or styled random names.</span></li>
+        <li><span class="ix-name">Perfect-score bots</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">Flip auto-answer and every bot answers from the live key — the leaderboard turns into your lobby.</span></li>
+        <li><span class="ix-name">Reaction spam</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">Every bot spams Kahoot reactions on the side panel, staggered every 2 to 5 seconds, so the host sees a crowd going wild.</span></li>
+        <li><span class="ix-name">Kahoot disguise</span><span class="ix-lead" aria-hidden="true"></span><span class="ix-desc">A full-screen, pixel-true Kahoot player UI — tab title, favicon and colours included — so nobody next to you sees a cheat tool.</span></li>
+      </ul>
     </section>
 
     <section class="land-section" id="pricing" aria-label="pricing">
-      <h2 class="land-h2">plans</h2>
-      <p class="land-sub">One key, one account. Plans run from the moment you redeem the key. Keys are sent to you directly after payment.</p>
-      <div class="land-grid land-pricing">
-        <article class="land-plan">
-          <h3>day pass</h3>
-          <p class="land-price">€3</p>
-          <ul><li>24 hours of access</li><li>every feature</li><li>one account</li></ul>
-          <a class="btn btn-ghost" href="#access" data-plan-cta="day">get a day key</a>
+      <div class="land-sec-head">
+        <span class="land-sec-no">03</span>
+        <h2 class="land-h2">Pick a pass.</h2>
+      </div>
+      <p class="land-sub">One key, one account. Pay in BTC, ETH, LTC or SOL — the key is issued the moment the transfer confirms, and the clock starts when you redeem it.</p>
+      <div class="price-sheet">
+        <article class="price-col">
+          <h3 class="price-name">day pass</h3>
+          <p class="price-amount">€3</p>
+          <p class="price-term">24 hours</p>
+          <ul><li>every feature</li><li>one account</li></ul>
+          <a class="btn btn-line" href="#pricing" data-plan-cta="day">get a day key</a>
         </article>
-        <article class="land-plan land-plan-featured">
-          <h3>week</h3>
-          <p class="land-price">€7</p>
-          <ul><li>7 days of access</li><li>every feature</li><li>one account</li></ul>
-          <a class="btn btn-primary" href="#access" data-plan-cta="week">get a week key</a>
+        <article class="price-col price-col-featured">
+          <span class="price-flag">most picked</span>
+          <h3 class="price-name">week</h3>
+          <p class="price-amount">€7</p>
+          <p class="price-term">7 days</p>
+          <ul><li>every feature</li><li>one account</li></ul>
+          <a class="btn btn-paper" href="#pricing" data-plan-cta="week">get a week key</a>
         </article>
-        <article class="land-plan">
-          <h3>month</h3>
-          <p class="land-price">€15</p>
-          <ul><li>30 days of access</li><li>every feature</li><li>one account</li></ul>
-          <a class="btn btn-ghost" href="#access" data-plan-cta="month">get a month key</a>
+        <article class="price-col">
+          <h3 class="price-name">month</h3>
+          <p class="price-amount">€15</p>
+          <p class="price-term">30 days</p>
+          <ul><li>every feature</li><li>one account</li></ul>
+          <a class="btn btn-line" href="#pricing" data-plan-cta="month">get a month key</a>
         </article>
-        <article class="land-plan">
-          <h3>lifetime</h3>
-          <p class="land-price">€40</p>
-          <ul><li>never expires</li><li>every feature</li><li>one account</li></ul>
-          <a class="btn btn-ghost" href="#access" data-plan-cta="lifetime">get a lifetime key</a>
+        <article class="price-col">
+          <h3 class="price-name">lifetime</h3>
+          <p class="price-amount">€40</p>
+          <p class="price-term">never expires</p>
+          <ul><li>every feature</li><li>one account</li></ul>
+          <a class="btn btn-line" href="#pricing" data-plan-cta="lifetime">get a lifetime key</a>
         </article>
       </div>
-      <p class="land-fine">Have a key? <a href="#access" id="have-key-link">Create your account</a> and paste it in — access starts instantly.</p>
+      <p class="land-fine">Already have a key? <a href="#access" id="have-key-link">Create your account</a> and paste it in — access starts instantly.</p>
+
+      <!-- crypto checkout: opened by any plan button above -->
+      <section class="checkout hidden" id="checkout" aria-label="crypto checkout" aria-live="polite">
+        <div class="checkout-head">
+          <div>
+            <h3 class="checkout-title">Pay <span id="checkout-plan-label">—</span></h3>
+            <p class="checkout-sub">Pick a coin and open an order. The exact amount below is yours alone — send it in one transfer and the key is issued here.</p>
+          </div>
+          <button type="button" class="checkout-close" id="checkout-close" aria-label="close checkout">×</button>
+        </div>
+        <div class="checkout-grid">
+          <label class="checkout-field">
+            <span class="label">plan</span>
+            <select class="select" id="checkout-plan">
+              <option value="day">day pass — €3</option>
+              <option value="week">week — €7</option>
+              <option value="month">month — €15</option>
+              <option value="lifetime">lifetime — €40</option>
+            </select>
+          </label>
+          <label class="checkout-field">
+            <span class="label">coin</span>
+            <select class="select" id="checkout-coin">
+              <option value="BTC">Bitcoin (BTC)</option>
+              <option value="ETH">Ethereum (ETH)</option>
+              <option value="LTC">Litecoin (LTC)</option>
+              <option value="SOL">Solana (SOL)</option>
+            </select>
+          </label>
+        </div>
+        <div class="checkout-ticket hidden" id="checkout-ticket">
+          <div class="ticket-row">
+            <span class="ticket-key">send exactly</span>
+            <span class="ticket-val mono" id="checkout-amount">—</span>
+            <button type="button" class="ticket-copy" id="checkout-copy-amount">copy</button>
+          </div>
+          <div class="ticket-row">
+            <span class="ticket-key" id="checkout-network">address</span>
+            <span class="ticket-val mono ticket-addr" id="checkout-address">—</span>
+            <button type="button" class="ticket-copy" id="checkout-copy-address">copy</button>
+          </div>
+          <p class="ticket-note">Send only <strong id="checkout-coin-note">—</strong> on its own network. The order holds for <span id="checkout-timer" class="mono">2:00:00</span>. If the timer runs out after you have already sent, paste your transaction id below and check — late transfers still settle.</p>
+        </div>
+        <div class="checkout-actions">
+          <button type="button" class="btn btn-ink" id="checkout-start">create order</button>
+          <button type="button" class="btn btn-line hidden" id="checkout-check">i've sent it — check</button>
+        </div>
+        <div class="checkout-tx hidden" id="checkout-tx-wrap">
+          <label class="field">
+            <span class="label">transaction id (optional — paste it if you have it)</span>
+            <input class="input mono" id="checkout-txid" type="text" autocomplete="off" spellcheck="false" placeholder="txid / signature" />
+          </label>
+        </div>
+        <p class="checkout-status" id="checkout-status" role="status"></p>
+        <div class="checkout-paid hidden" id="checkout-paid">
+          <p class="paid-head">Paid — here is your key. It stays on this order, so copy it now.</p>
+          <div class="paid-key-row">
+            <code class="paid-key" id="checkout-key">—</code>
+            <button type="button" class="ticket-copy" id="checkout-copy-key">copy</button>
+          </div>
+          <button type="button" class="btn btn-ink" id="checkout-register">create account with this key</button>
+        </div>
+      </section>
     </section>
 
     <section class="land-section" id="faq" aria-label="faq">
-      <h2 class="land-h2">questions</h2>
-      <details class="land-faq"><summary>Does it need the quiz ID?</summary><p>No. SPECTRE reads the question, the choices and the correct flag out of the live game stream the host is already broadcasting.</p></details>
-      <details class="land-faq"><summary>Will anyone see me cheating?</summary><p>On the host's side you look like a normal player. Next to you, press the disguise button — the tab turns into a real-looking Kahoot player screen, and Esc brings you back.</p></details>
-      <details class="land-faq"><summary>Can I use it on my phone?</summary><p>The console and the disguise are responsive; the host screen's key is what the console reads, so any device with the PIN works.</p></details>
-      <details class="land-faq"><summary>What happens when my key expires?</summary><p>Sign-in still works, the console stops answering and shows a renewal note. Paste a new key and you are back.</p></details>
-      <details class="land-faq"><summary>How do I get a key?</summary><p>Keys are minted in batches by the operator and sent to you after payment. Create the account with the key — each key opens exactly one account.</p></details>
+      <div class="land-sec-head">
+        <span class="land-sec-no">04</span>
+        <h2 class="land-h2">Questions</h2>
+      </div>
+      <div class="faq-list">
+        <details class="land-faq"><summary>Does it need the quiz ID?</summary><p>No. SPECTRE reads the question, the choices and the correct flag out of the live game stream the host is already broadcasting.</p></details>
+        <details class="land-faq"><summary>Will anyone see me cheating?</summary><p>On the host's side you look like a normal player. Next to you, press the disguise button — the tab turns into a real-looking Kahoot player screen, and Esc brings you back.</p></details>
+        <details class="land-faq"><summary>Can I use it on my phone?</summary><p>The console and the disguise are responsive. The key comes from the host's game stream, so any device with the PIN works.</p></details>
+        <details class="land-faq"><summary>What happens when my key expires?</summary><p>Sign-in still works, the console stops answering and shows a renewal note. Paste a new key and you are back.</p></details>
+        <details class="land-faq"><summary>How do I get a key?</summary><p>Pick a pass above and pay in BTC, ETH, LTC or SOL. The server watches the wallet, and the moment your transfer confirms it hands you a SPECTRE key on the spot — no waiting for a human. Each key opens exactly one account.</p></details>
+        <details class="land-faq"><summary>What if I send the wrong amount or pay late?</summary><p>The order shows the exact amount to send, including a few extra digits that are yours alone. If you paid a close amount or after the timer ran out, paste the transaction id in the checkout and check — anything within 3% of the price still settles.</p></details>
+      </div>
     </section>
 
     <footer class="land-foot">
-      <span>SPECTRE<span class="brand-mark" aria-hidden="true">//</span></span>
-      <span class="muted">play smart. stay invisible.</span>
+      <span class="land-brand">SPECTRE</span>
+      <span class="muted">Play smart. Stay invisible.</span>
     </footer>
   </div>
 
@@ -181,7 +286,7 @@
   <div class="app" id="app-shell">
     <header class="bar">
       <div class="bar-left">
-        <span class="brand">SPECTRE<span class="brand-mark" aria-hidden="true">//</span></span>
+        <span class="brand">SPECTRE</span>
         <span class="conn"><span id="conn-dot" class="dot" aria-hidden="true"></span><span id="conn-label" class="mono muted">offline</span></span>
         <span id="demo-badge" class="pill pill-demo hidden">demo</span>
       </div>

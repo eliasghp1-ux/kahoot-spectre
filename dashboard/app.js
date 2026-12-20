@@ -1222,12 +1222,307 @@ function focusAccess(mode) {
   window.setTimeout(() => byId("auth-username")?.focus({ preventScroll: true }), 260);
 }
 
+/* --- crypto checkout ---------------------------------------------- */
+
+/** Display names for plan ids; prices come from GET /api/pay/config. */
+const PAY_PLAN_NAMES = { day: "day pass", week: "week", month: "month", lifetime: "lifetime" };
+
+/** @type {{enabled: boolean, plans: Array<{id:string,label:string,days:number|null,eur:number}>, coins: Array<{id:string,name:string,network:string,address:string}>}|null} */
+let payConfig = null;
+/** @type {any|null} */
+let payOrder = null;
+let payBusy = false;
+let payPollTimer = 0;
+let payTickTimer = 0;
+
+/** @param {string} message @param {"ok"|"err"|""} [kind] */
+function payStatus(message, kind = "") {
+  const node = byId("checkout-status");
+  if (!node) return;
+  node.textContent = message || "";
+  node.dataset.kind = kind;
+}
+
+/** @param {number} milliseconds */
+function fmtCountdown(milliseconds) {
+  const total = Math.max(0, Math.ceil((Number(milliseconds) || 0) / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  return hours > 0 ? `${hours}:${pad2(minutes)}:${pad2(seconds)}` : `${pad2(minutes)}:${pad2(seconds)}`;
+}
+
+async function loadPayConfig() {
+  try {
+    payConfig = await api("GET", "/api/pay/config");
+  } catch {
+    payConfig = null;
+  }
+  renderPayConfig();
+}
+
+function renderPayConfig() {
+  const start = byId("checkout-start");
+  const coinSelect = byId("checkout-coin");
+  const planSelect = byId("checkout-plan");
+  const config = payConfig;
+  if (!config) {
+    if (start) start.disabled = true;
+    payStatus("checkout is unreachable right now — reload the page in a moment.", "err");
+    return;
+  }
+  if (Array.isArray(config.coins) && coinSelect) {
+    const current = coinSelect.value;
+    coinSelect.replaceChildren();
+    for (const coin of config.coins) {
+      const option = document.createElement("option");
+      option.value = coin.id;
+      option.textContent = `${coin.name} (${coin.id})`;
+      coinSelect.append(option);
+    }
+    if (config.coins.some((coin) => coin.id === current)) coinSelect.value = current;
+  }
+  if (Array.isArray(config.plans) && planSelect) {
+    const current = planSelect.value;
+    planSelect.replaceChildren();
+    for (const plan of config.plans) {
+      const option = document.createElement("option");
+      option.value = plan.id;
+      option.textContent = `${PAY_PLAN_NAMES[plan.id] || plan.label} — €${plan.eur}`;
+      planSelect.append(option);
+    }
+    if (config.plans.some((plan) => plan.id === current)) planSelect.value = current;
+  }
+  if (start) start.disabled = !config.enabled;
+  if (!config.enabled) payStatus("crypto checkout is not enabled on this instance.", "err");
+  updateCheckoutPlanLabel();
+}
+
+function updateCheckoutPlanLabel() {
+  const planSelect = byId("checkout-plan");
+  const label = byId("checkout-plan-label");
+  if (!planSelect || !label) return;
+  const chosen = planSelect.options[planSelect.selectedIndex];
+  label.textContent = chosen ? chosen.textContent : "—";
+}
+
+function renderPayOrder() {
+  const order = payOrder;
+  const ticket = byId("checkout-ticket");
+  const check = byId("checkout-check");
+  const txWrap = byId("checkout-tx-wrap");
+  const start = byId("checkout-start");
+  const paid = byId("checkout-paid");
+  const planSelect = byId("checkout-plan");
+  const coinSelect = byId("checkout-coin");
+
+  const exists = Boolean(order);
+  ticket?.classList.toggle("hidden", !exists);
+  txWrap?.classList.toggle("hidden", !exists || order.status === "paid");
+  check?.classList.toggle("hidden", !exists || order.status === "paid");
+  start?.classList.toggle("hidden", exists);
+  if (planSelect) planSelect.disabled = exists;
+  if (coinSelect) coinSelect.disabled = exists;
+  if (!exists) {
+    paid?.classList.add("hidden");
+    setText("checkout-timer", "2:00:00");
+    return;
+  }
+  setText("checkout-amount", order.amount);
+  setText("checkout-address", order.address);
+  setText("checkout-network", `${order.coin} address`);
+  setText("checkout-coin-note", `${order.coinName || order.coin} (${order.coin})`);
+  renderPayCountdown();
+  const isPaid = order.status === "paid";
+  paid?.classList.toggle("hidden", !isPaid);
+  if (isPaid) setText("checkout-key", order.licenseKey || "—");
+}
+
+function renderPayCountdown() {
+  window.clearInterval(payTickTimer);
+  payTickTimer = 0;
+  if (!payOrder) return;
+  const paint = () => {
+    if (!payOrder) return;
+    const remaining = Date.parse(payOrder.expiresAt) - Date.now();
+    setText("checkout-timer", fmtCountdown(Math.max(0, remaining)));
+    if (remaining <= 0) {
+      window.clearInterval(payTickTimer);
+      payTickTimer = 0;
+    }
+  };
+  paint();
+  if (payOrder.status === "pending") payTickTimer = window.setInterval(paint, 1000);
+}
+
+function stopPayPolling() {
+  window.clearInterval(payPollTimer);
+  payPollTimer = 0;
+}
+
+function schedulePayPolling() {
+  stopPayPolling();
+  payPollTimer = window.setInterval(() => {
+    if (!payOrder || payOrder.status === "paid") { stopPayPolling(); return; }
+    refreshPayOrder();
+  }, 12000);
+}
+
+async function refreshPayOrder() {
+  if (!payOrder) return;
+  const id = payOrder.id;
+  try {
+    const data = await api("GET", `/api/pay/order/${encodeURIComponent(id)}`);
+    if (!payOrder || payOrder.id !== id || !data?.order) return;
+    payOrder = data.order;
+    renderPayOrder();
+    if (payOrder.status === "paid") {
+      stopPayPolling();
+      payStatus("paid — your key is issued below.", "ok");
+      toast("ok", "payment confirmed — key issued");
+    } else if (payOrder.status === "expired") {
+      stopPayPolling();
+      payStatus("order expired — if you already sent the transfer, paste the transaction id and check.", "");
+    }
+  } catch {
+    /* transient network error — the next tick retries */
+  }
+}
+
+async function startPayOrder(button) {
+  if (payBusy) return;
+  const plan = byId("checkout-plan")?.value || "week";
+  const coin = byId("checkout-coin")?.value || "BTC";
+  payBusy = true;
+  if (button) { button.disabled = true; button.dataset.busy = "true"; }
+  payStatus("opening order — fetching the live rate…", "");
+  try {
+    const data = await api("POST", "/api/pay/order", { plan, coin });
+    payOrder = data?.order || null;
+    if (!payOrder) throw new Error("the server did not return an order");
+    const txid = byId("checkout-txid");
+    if (txid) txid.value = "";
+    renderPayOrder();
+    payStatus("send the exact amount above, then wait — the chain is checked every few seconds.", "");
+    schedulePayPolling();
+  } catch (error) {
+    payStatus(error?.message || "could not open an order", "err");
+  } finally {
+    payBusy = false;
+    if (button) { button.disabled = false; delete button.dataset.busy; }
+  }
+}
+
+async function checkPayOrder(button) {
+  if (!payOrder || payBusy) return;
+  const id = payOrder.id;
+  const txid = String(byId("checkout-txid")?.value || "").trim();
+  payBusy = true;
+  if (button) { button.disabled = true; button.dataset.busy = "true"; }
+  payStatus(txid ? "checking that transaction on-chain…" : "checking the wallet for your transfer…", "");
+  try {
+    const data = await api("POST", `/api/pay/order/${encodeURIComponent(id)}/check`, txid ? { txid } : {});
+    if (!payOrder || payOrder.id !== id) return;
+    payOrder = data?.order || payOrder;
+    renderPayOrder();
+    if (payOrder.status === "paid") {
+      stopPayPolling();
+      payStatus("paid — your key is issued below.", "ok");
+      toast("ok", "payment confirmed — key issued");
+    } else if (txid) {
+      payStatus("no confirmed transfer with that id yet — wait a minute and check again.", "");
+    } else if (payOrder.status === "expired") {
+      payStatus("order expired — paste the transaction id if you already sent the transfer.", "");
+    } else {
+      payStatus("no matching transfer yet — keep this open, it keeps checking on its own.", "");
+    }
+  } catch (error) {
+    payStatus(error?.message || "check failed", "err");
+  } finally {
+    payBusy = false;
+    if (button) { button.disabled = false; delete button.dataset.busy; }
+  }
+}
+
+function resetPayOrder() {
+  stopPayPolling();
+  window.clearInterval(payTickTimer);
+  payTickTimer = 0;
+  payOrder = null;
+  renderPayOrder();
+  payStatus("", "");
+}
+
+function openCheckout(planId) {
+  const section = byId("checkout");
+  if (!section) return;
+  section.classList.remove("hidden");
+  const planSelect = byId("checkout-plan");
+  if (planSelect && planId && !payOrder) {
+    planSelect.value = planId;
+    updateCheckoutPlanLabel();
+  }
+  if (!payConfig) loadPayConfig();
+  section.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function closeCheckout() {
+  const section = byId("checkout");
+  if (section) section.classList.add("hidden");
+  resetPayOrder();
+}
+
+function onCheckoutChoiceChange() {
+  updateCheckoutPlanLabel();
+  if (payOrder) resetPayOrder();
+}
+
+function useCheckoutKey() {
+  const key = payOrder?.licenseKey;
+  if (!key) return;
+  const input = byId("auth-license");
+  if (input) input.value = key;
+  focusAccess("register");
+  toast("ok", "key filled in — create your account");
+}
+
+/** @param {string} value @param {HTMLElement|null} button */
+async function copyCheckoutValue(value, button) {
+  const text = String(value || "");
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (button) {
+      const label = button.textContent;
+      button.textContent = "copied";
+      window.setTimeout(() => { button.textContent = label; }, 1400);
+    }
+    toast("ok", "copied");
+  } catch {
+    toast("warn", "copy failed — select the text manually");
+  }
+}
+
+function wireCheckout() {
+  bind("checkout-close", "click", closeCheckout);
+  bind("checkout-plan", "change", onCheckoutChoiceChange);
+  bind("checkout-coin", "change", onCheckoutChoiceChange);
+  bind("checkout-start", "click", () => startPayOrder(byId("checkout-start")));
+  bind("checkout-check", "click", () => checkPayOrder(byId("checkout-check")));
+  bind("checkout-copy-address", "click", () => copyCheckoutValue(payOrder?.address, byId("checkout-copy-address")));
+  bind("checkout-copy-amount", "click", () => copyCheckoutValue(payOrder?.amount, byId("checkout-copy-amount")));
+  bind("checkout-copy-key", "click", () => copyCheckoutValue(payOrder?.licenseKey, byId("checkout-copy-key")));
+  bind("checkout-register", "click", useCheckoutKey);
+  loadPayConfig();
+}
+
 function wireLanding() {
   bind("landing-enter", "click", () => focusAccess(authNeedsSetup || authLicenseRequired ? "register" : "login"));
   bind("have-key-link", "click", (event) => { event.preventDefault(); focusAccess("register"); });
   for (const cta of all("[data-plan-cta]")) {
-    on(cta, "click", (event) => { event.preventDefault(); focusAccess("register"); });
+    on(cta, "click", (event) => { event.preventDefault(); openCheckout(cta.dataset.planCta || "week"); });
   }
+  wireCheckout();
 }
 
 function wireAuth() {

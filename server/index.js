@@ -18,6 +18,8 @@ import { AuthStore, SESSION_COOKIE, parseCookies } from "./auth.js";
 import { createAuthRouter } from "./auth-routes.js";
 import { LICENSE_PLANS, LicenseStore } from "./licenses.js";
 import { createStateSync } from "./state-sync.js";
+import { createPayments } from "./payments.js";
+import { createPayRouter } from "./pay-routes.js";
 import {
   createRateLimiter,
   isAllowedOrigin,
@@ -30,7 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DASHBOARD = path.join(ROOT, "dashboard");
 const DATA = resolveDataDir(ROOT);
-const VERSION = "1.1.1";
+const VERSION = "1.2.0";
 
 const argv = process.argv.slice(2);
 const demoMode = argv.includes("--demo");
@@ -89,7 +91,16 @@ const licenses = new LicenseStore({
   log: (level, message) => store.log(level, message),
   onPersist: stateSync.onPersist,
 });
-if (access === "license") await licenses.load();
+// Crypto checkout mints license keys on payment, so the store loads whenever either
+// the license gate or the payment flow needs it.
+const payments = createPayments({
+  dir: DATA,
+  licenses,
+  log: (level, message) => store.log(level, message),
+  onPersist: stateSync.onPersist,
+});
+if (access === "license" || payments.enabled) await licenses.load();
+if (payments.enabled) await payments.load();
 
 /* ------------------------------------------------------------------- http */
 
@@ -116,6 +127,9 @@ app.use(
   authLimiter,
   createAuthRouter({ auth, disabled: authDisabled, signups: access === "open" ? "open" : "closed", licenses: access === "license" ? licenses : null }),
 );
+
+// Crypto checkout is public: a buyer pays and gets a license key before an account exists.
+app.use("/api/pay", createPayRouter({ payments }));
 
 /** Paths that stay public: health probes for the CLI and boot checks. */
 const PUBLIC_API = new Set(["/health", "/api/health"]);
@@ -146,7 +160,7 @@ app.use("/api", apiLimiter, (req, res, next) => {
   next();
 });
 
-app.use("/api", createRouter({ store, engine, config, licenses, auth, access }));
+app.use("/api", createRouter({ store, engine, config, licenses, auth, access, payments }));
 
 /** index.html with content-hashed asset URLs; never cached so a deploy lands at once. */
 const sendIndex = (res, status = 200) => {
@@ -333,6 +347,13 @@ const heartbeat = setInterval(() => {
 const sessionSweep = setInterval(() => auth.pruneSessions(), 10 * 60 * 1000);
 sessionSweep.unref();
 
+// Quiet sweep of pending crypto orders so a buyer who closes the tab still gets their key
+// minted when the transfer confirms.
+const paySweep = setInterval(() => {
+  payments.pollPending(3).catch(() => {});
+}, 30_000);
+paySweep.unref();
+
 /* ------------------------------------------------------------------ boot */
 
 const banner = () => {
@@ -354,6 +375,7 @@ const banner = () => {
     `  \x1b[38;5;255m▸\x1b[0m auth      ${authDisabled ? "OFF" : "ON"}`,
     `  \x1b[38;5;255m▸\x1b[0m access    ${accessLabel}${accessLabel === "license" ? ` (${Object.keys(LICENSE_PLANS).join("/")})` : ""}`,
     `  \x1b[38;5;255m▸\x1b[0m state     ${stateSync.enabled ? `github ${stateSync.repo}` : "local"}`,
+    `  \x1b[38;5;255m▸\x1b[0m payments  ${payments.enabled ? payments.config().coins.map((c) => c.id).join("/") : "off"}`,
     `  \x1b[38;5;255m▸\x1b[0m version   ${VERSION}`,
     "",
   ];
@@ -401,6 +423,7 @@ const shutdown = () => {
   shuttingDown = true;
   clearInterval(heartbeat);
   clearInterval(sessionSweep);
+  clearInterval(paySweep);
   console.log("\n[spectre] shutting down…");
   engine.shutdown();
   for (const socket of wss.clients) {

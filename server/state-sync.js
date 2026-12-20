@@ -1,5 +1,5 @@
-// server/state-sync.js — off-box persistence for the two small JSON state files
-// (users.json, licenses.json) via a private GitHub repository's Contents API.
+// server/state-sync.js — off-box persistence for the three small JSON state files
+// (users.json, licenses.json, orders.json) via a private GitHub repository's Contents API.
 //
 // Why: Render's free plan has an ephemeral filesystem. With SPECTRE_STATE_REPO and
 // SPECTRE_STATE_TOKEN set, boot restores any missing local file from the repo and
@@ -17,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const GITHUB_API = "https://api.github.com";
-const DEFAULT_FILES = Object.freeze(["users.json", "licenses.json"]);
+const DEFAULT_FILES = Object.freeze(["users.json", "licenses.json", "orders.json"]);
 
 /**
  * Build a sync handle from environment variables. Returns a disabled handle when
