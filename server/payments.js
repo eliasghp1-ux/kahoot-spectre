@@ -513,37 +513,47 @@ export function createPayments({
   /** Owner diagnostics: probe every chain backend + the rate source from this host. */
   async function probe() {
     const checks = [
-      { id: "BTC", kind: "esplora", url: `${chainApis.btcApi}/blocks/tip/height` },
-      { id: "LTC", kind: "esplora", url: `${chainApis.ltcApi}/blocks/tip/height` },
-      { id: "ETH", kind: "rpc", url: chainApis.ethRpc, body: { jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] } },
-      { id: "ETH index", kind: "json", url: `${chainApis.ethIndexer}/getAddressTransactions/${wallets.ETH || DEFAULT_WALLETS.ETH}?apiKey=freekey` },
-      { id: "SOL", kind: "rpc", url: chainApis.solRpc, body: { jsonrpc: "2.0", id: 1, method: "getHealth", params: [] } },
-      { id: "rates", kind: "json", url: "https://api.coingecko.com/api/v3/ping" },
+      { id: "BTC", kind: "esplora", urls: [`${chainApis.btcApi}/blocks/tip/height`] },
+      { id: "LTC", kind: "esplora", urls: [`${chainApis.ltcApi}/blocks/tip/height`] },
+      { id: "ETH", kind: "rpc", urls: [chainApis.ethRpc], body: { jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] } },
+      { id: "ETH index", kind: "json", urls: [`${chainApis.ethIndexer}/getAddressTransactions/${wallets.ETH || DEFAULT_WALLETS.ETH}?apiKey=freekey`] },
+      { id: "SOL", kind: "rpc", urls: [chainApis.solRpc], body: { jsonrpc: "2.0", id: 1, method: "getHealth", params: [] } },
+      // CoinGecko throttles datacenter IPs, so the rate check mirrors the real fallback chain.
+      {
+        id: "rates",
+        kind: "json",
+        urls: ["https://api.coingecko.com/api/v3/ping", "https://api.coinbase.com/v2/exchange-rates?currency=EUR"],
+      },
     ];
     const results = [];
     for (const check of checks) {
       const started = now();
-      const host = new URL(check.url).host;
-      try {
-        const res = await fetchImpl(check.url, {
-          method: check.body ? "POST" : "GET",
-          headers: {
-            accept: "application/json",
-            "user-agent": "spectre-payments/1.0",
-            ...(check.body ? { "content-type": "application/json" } : {}),
-          },
-          body: check.body ? JSON.stringify(check.body) : undefined,
-          signal: timeoutSignal(),
-        });
-        const text = await res.text();
-        let ok = res.ok;
-        if (ok && check.kind === "esplora") ok = /^\d+$/.test(text.trim());
-        if (ok && check.kind === "rpc") { try { ok = !JSON.parse(text).error; } catch { ok = false; } }
-        if (ok && check.kind === "json") { try { JSON.parse(text); } catch { ok = false; } }
-        results.push({ id: check.id, ok, status: res.status, ms: now() - started, host });
-      } catch (error) {
-        results.push({ id: check.id, ok: false, status: 0, ms: now() - started, host, error: error.message });
+      let last = null;
+      for (const url of check.urls) {
+        const host = new URL(url).host;
+        try {
+          const res = await fetchImpl(url, {
+            method: check.body ? "POST" : "GET",
+            headers: {
+              accept: "application/json",
+              "user-agent": "spectre-payments/1.0",
+              ...(check.body ? { "content-type": "application/json" } : {}),
+            },
+            body: check.body ? JSON.stringify(check.body) : undefined,
+            signal: timeoutSignal(),
+          });
+          const text = await res.text();
+          let ok = res.ok;
+          if (ok && check.kind === "esplora") ok = /^\d+$/.test(text.trim());
+          if (ok && check.kind === "rpc") { try { ok = !JSON.parse(text).error; } catch { ok = false; } }
+          if (ok && check.kind === "json") { try { JSON.parse(text); } catch { ok = false; } }
+          last = { id: check.id, ok, status: res.status, ms: now() - started, host };
+          if (ok) break;
+        } catch (error) {
+          last = { id: check.id, ok: false, status: 0, ms: now() - started, host, error: error.message };
+        }
       }
+      results.push(last);
     }
     return results;
   }
