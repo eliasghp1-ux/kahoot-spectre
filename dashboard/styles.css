@@ -1119,6 +1119,28 @@ body.auth-locked :focus-visible { outline-color: #111111; }
 .user-row-tools .select { padding-right: 28px; background-position: right 9px center; }
 .user-row-self { font-size: 11px; }
 
+/* ── referral card ─────────────────────────────────────────────────── */
+
+.referral-code-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.referral-code-row .row { align-items: stretch; flex-wrap: nowrap; }
+.referral-code-row .row > .input { flex: 1 1 auto; min-width: 0; }
+.referral-code { font-weight: 700; letter-spacing: 0.08em; }
+.referral-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 220px; overflow: auto; }
+.referral-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.referral-who { font-weight: 600; overflow-wrap: anywhere; }
+.referral-when { font-size: 11px; white-space: nowrap; }
+.referral-flag { justify-self: end; }
+.referral-row[data-rewarded="true"] .referral-flag { background: var(--paper); color: var(--ink); border-color: var(--paper); }
+
 /* ── responsive ────────────────────────────────────────────────────── */
 
 @media (max-width: 1000px) {
@@ -1144,6 +1166,7 @@ body.auth-locked :focus-visible { outline-color: #111111; }
   .q-body { flex-direction: column; }
   .timer { width: 100%; }
   .license-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .referral-code-row { grid-template-columns: minmax(0, 1fr); }
   .lic-row { grid-template-columns: 120px 64px 80px minmax(0, 1fr) auto; }
   .lic-row .lic-when { display: none; }
 }

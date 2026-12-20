@@ -311,3 +311,28 @@ test("owner admin console + announcement banner are wired", () => {
   assert.match(css, /\.panel\[data-panel="admin"\]/);
   assert.match(css, /\.user-row/);
 });
+
+test("referral system: invite code field, referral card, and dashboard calls are wired", () => {
+  for (const id of [
+    "auth-referral-field", "auth-referral", "referral-card", "referral-code", "referral-link",
+    "referral-copy-code", "referral-copy-link", "referral-count", "referral-hint", "referral-list", "referral-empty",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
+  }
+  assert.match(html, /id="auth-referral-field"[^>]*class="field hidden"|class="field hidden"[^>]*id="auth-referral-field"/, "referral field starts hidden");
+
+  for (const fn of ["readInviteCode", "referralLink", "renderReferral", "loadReferral"]) {
+    assert.match(js, new RegExp(`function ${fn}\\(`), `${fn} exists`);
+  }
+  assert.match(js, /registerBody\.referralCode = referralCode/);
+  assert.match(js, /api\("GET", "\/api\/auth\/referral"\)/);
+  assert.match(js, /\["referral-copy-code", \(\) => copyText\(referralView\?\.code \|\| "", "referral code"\)\]/);
+  assert.match(js, /\["referral-copy-link", \(\) => copyText\(referralView\?\.code \? referralLink\(referralView\.code\) : "", "invite link"\)\]/);
+  assert.match(js, /authReferralInvite = readInviteCode\(\)/);
+  assert.match(js, /setAuthMode\(authNeedsSetup \|\| authReferralInvite \? "register" : "login"\)/);
+  assert.match(js, /loadAnnouncements\(\);\s*loadReferral\(\);/);
+  assert.match(js, /bind\("auth-referral", "input"/);
+  assert.match(js, /byId\("auth-referral-field"\)\?\.classList\.toggle\("hidden", !showReferral\)/);
+  assert.match(css, /\.referral-code-row/);
+  assert.match(css, /\.referral-row\[data-rewarded="true"\]/);
+});

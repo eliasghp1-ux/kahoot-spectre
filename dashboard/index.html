@@ -121,6 +121,12 @@
                 <span class="auth-hint" id="auth-license-hint">paste the key from your order — it binds to this account and starts the clock</span>
               </label>
 
+              <label class="field hidden" id="auth-referral-field">
+                <span class="label">referral code <span class="muted">optional — 24 hours free</span></span>
+                <input class="input mono" id="auth-referral" name="referralCode" type="text" maxlength="16" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="FRIEND'S CODE" />
+                <span class="auth-hint" id="auth-referral-hint">invited by a friend? enter their code — your account starts with 24 hours free, no key needed</span>
+              </label>
+
               <p class="auth-error hidden" id="auth-error" role="alert"></p>
 
               <button class="btn btn-primary auth-submit" id="auth-submit" type="submit">sign in</button>
@@ -217,7 +223,7 @@
           <a class="btn btn-line" href="#pricing" data-plan-cta="lifetime">get a lifetime key</a>
         </article>
       </div>
-      <p class="land-fine">Already have an access key? <a href="#auth-screen" id="have-key-link">Create your account</a> and paste it in — the plan starts the moment you redeem it.</p>
+      <p class="land-fine">Already have an access key or an invite code? <a href="#auth-screen" id="have-key-link">Create your account</a> and paste it in — the plan starts the moment you redeem it.</p>
 
       <div class="after-pay" aria-label="what happens after you pay">
         <h3 class="after-pay-title">After you pay — the whole sequence.</h3>
@@ -348,6 +354,7 @@
         <details class="land-faq"><summary>What does a key look like, and when does the clock start?</summary><p><span class="mono">SPECTRE-XXXXX-XXXXX-XXXXX</span> — 15 characters from an alphabet with no 0, O, 1 or I, so it is hard to misread. It binds to the account you create with it, and the clock starts at that moment, not when you paid: 24 hours on a day pass, 7 days on a week pass, 30 days on a month pass, never on lifetime.</p></details>
         <details class="land-faq"><summary>What if I send the wrong amount or pay late?</summary><p>The order shows the exact amount to send, including a few extra digits that are yours alone. If you paid a close amount or after the timer ran out, paste the transaction id in the checkout and check: with a transaction id, anything from 3% under to 50% over the price settles. Outside that window it will not, so copy the figure the order gives you — and one transaction settles one order.</p></details>
         <details class="land-faq"><summary>Can I get a refund?</summary><p>No — crypto transfers cannot be reversed, so all sales are final. The order is built to be checked before you send: one address, one exact amount, the EUR price at the live rate, held for 2 hours. If a transfer does not land cleanly, paste its transaction id in the checkout — late and close amounts still settle.</p></details>
+        <details class="land-faq"><summary>Can I try it free?</summary><p>Yes — ask any member for their invite code (or open their invite link). Creating an account with that code starts you on a free 24-hour day pass with no key needed, and the member who invited you gets one extra day added to their own plan when you sign up.</p></details>
         <details class="land-faq"><summary>What happens when my key expires?</summary><p>Sign-in still works, but the console stops answering and shows a renewal note. To keep playing, create a new account with a new key — each key binds to one account.</p></details>
       </div>
     </section>
@@ -741,6 +748,35 @@
             <button class="btn btn-ghost btn-sm" id="account-logout" type="button">sign out</button>
             <span class="muted" id="account-msg" role="status"></span>
           </div>
+        </section>
+
+        <section class="card" id="referral-card" aria-label="invite friends">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">invite friends</h2>
+              <p class="card-sub">friend gets 24 hours free · you get +1 day when they sign up</p>
+            </div>
+            <span class="badge badge-count" id="referral-count">0 invited</span>
+          </div>
+          <div class="referral-code-row">
+            <div class="field">
+              <span class="label">your code</span>
+              <div class="row">
+                <input class="input mono referral-code" id="referral-code" type="text" readonly value="—" aria-label="your referral code" />
+                <button class="btn btn-ghost btn-sm" id="referral-copy-code" type="button">copy code</button>
+              </div>
+            </div>
+            <div class="field">
+              <span class="label">your invite link</span>
+              <div class="row">
+                <input class="input mono referral-link" id="referral-link" type="text" readonly value="—" aria-label="your invite link" />
+                <button class="btn btn-ghost btn-sm" id="referral-copy-link" type="button">copy link</button>
+              </div>
+            </div>
+          </div>
+          <p class="hint" id="referral-hint">share the link — a friend who creates an account with your code gets 24 hours free, and your plan gains a day.</p>
+          <div class="referral-list" id="referral-list"></div>
+          <p class="empty" id="referral-empty">no one has signed up with your code yet.</p>
         </section>
       </div>
 

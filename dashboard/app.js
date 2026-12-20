@@ -1042,6 +1042,8 @@ let authSignupsOpen = false;
 let authDisabled = false;
 let authLicenseRequired = false;
 let authBusy = false;
+/** Referral code captured from `?ref=CODE` on the invite link. */
+let authReferralInvite = "";
 
 /** @param {string} message */
 function showAuthError(message) {
@@ -1079,6 +1081,14 @@ function setAuthMode(mode) {
   byId("auth-license-field")?.classList.toggle("hidden", !needsLicense);
   const license = byId("auth-license");
   if (license) license.required = needsLicense;
+  // Referral codes are optional on every sign-up form (first-run owner setup excepted).
+  const showReferral = register && !authNeedsSetup && !authDisabled;
+  byId("auth-referral-field")?.classList.toggle("hidden", !showReferral);
+  const referral = byId("auth-referral");
+  if (referral) {
+    referral.required = false;
+    if (showReferral && authReferralInvite && !referral.value) referral.value = authReferralInvite;
+  }
   const submit = byId("auth-submit");
   if (submit) submit.textContent = register ? "create account" : "sign in";
   const password = byId("auth-password");
@@ -1090,20 +1100,26 @@ function setAuthMode(mode) {
   const copy = byId("auth-copy");
   if (copy) {
     copy.textContent = register
-      ? needsLicense
-        ? "Paste the access key from your order. It binds to this account and starts your plan clock."
-        : "Pick a username and a password. This account stays on this server."
+      ? authReferralInvite
+        ? "You were invited — create an account with this code and get 24 hours free, no key needed."
+        : needsLicense
+          ? "Paste the access key from your order, or a friend's referral code for 24 hours free."
+          : "Pick a username and a password. This account stays on this server."
       : "One account per access key. Sign in to lock a PIN and start playing.";
   }
   const note = byId("auth-note");
   if (note) {
     note.textContent = authNeedsSetup
       ? "first account becomes the owner"
-      : needsLicense
-        ? "every account needs an unused access key — one key, one account"
-        : canRegister
-          ? "accounts stay on this server"
-          : "sign-ups are closed — sign in with your account";
+      : register && showReferral
+        ? needsLicense
+          ? "an access key or a referral code opens your account — one key, one account"
+          : "referral codes give 24 hours free — accounts stay on this server"
+        : needsLicense
+          ? "every account needs an unused access key — one key, one account"
+          : canRegister
+            ? "accounts stay on this server"
+            : "sign-ups are closed — sign in with your account";
   }
   showAuthError("");
 }
@@ -1111,6 +1127,8 @@ function setAuthMode(mode) {
 /** @param {string} [reason] */
 function lockApp(reason) {
   currentUser = null;
+  referralView = null;
+  renderReferral();
   if (stealth?.active) stealth.exit();
   document.body.classList.add("auth-locked");
   const screen = byId("auth-screen");
@@ -1194,6 +1212,7 @@ function enterApp(user) {
     loadAdminUsers();
   }
   loadAnnouncements();
+  loadReferral();
   if (currentUser && currentUser.tutorialSeen === false) {
     currentUser.tutorialSeen = true;
     api("POST", "/api/auth/prefs", { tutorialSeen: true }).catch(() => { /* non-critical */ });
@@ -1210,6 +1229,7 @@ async function submitAuth(event) {
   const register = authMode === "register";
   const needsLicense = register && authLicenseRequired && !authNeedsSetup;
   const licenseKey = String(byId("auth-license")?.value || "").trim();
+  const referralCode = register ? String(byId("auth-referral")?.value || "").trim() : "";
 
   if (!username) { showAuthError("enter a username"); byId("auth-username")?.focus(); return; }
   if (!password) { showAuthError("enter a password"); byId("auth-password")?.focus(); return; }
@@ -1218,8 +1238,8 @@ async function submitAuth(event) {
     byId("auth-confirm")?.focus();
     return;
   }
-  if (needsLicense && !licenseKey) {
-    showAuthError("paste the access key you were sent");
+  if (needsLicense && !licenseKey && !referralCode) {
+    showAuthError("paste the access key you were sent, or a friend's referral code");
     byId("auth-license")?.focus();
     return;
   }
@@ -1233,7 +1253,8 @@ async function submitAuth(event) {
     const displayName = String(byId("auth-display")?.value || "").trim();
     const registerBody = { username, password };
     if (displayName) registerBody.displayName = displayName;
-    if (needsLicense) registerBody.licenseKey = licenseKey;
+    if (needsLicense && licenseKey) registerBody.licenseKey = licenseKey;
+    if (!licenseKey && referralCode) registerBody.referralCode = referralCode;
     const data = register
       ? await api("POST", "/api/auth/register", registerBody)
       : await api("POST", "/api/auth/login", { username, password });
@@ -1654,6 +1675,12 @@ function wireAuth() {
   bind("auth-password", "input", () => showAuthError(""));
   bind("auth-confirm", "input", () => showAuthError(""));
   bind("auth-license", "input", () => showAuthError(""));
+  bind("auth-referral", "input", (event) => {
+    if (event.target instanceof HTMLInputElement) {
+      event.target.value = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 16);
+    }
+    showAuthError("");
+  });
 }
 
 /* --- account panel ------------------------------------------------ */
@@ -1695,6 +1722,72 @@ function changePassword(button) {
     accountMessage("changed · other sessions signed out", "ok");
     toast("ok", "password changed");
   });
+}
+
+/* --- referrals ---------------------------------------------------- */
+
+/** @type {{code:string, invited:Array<{username:string, at:string|null, rewarded:boolean}>, count:number, daysEarned:number, referredBy:any}|null} */
+let referralView = null;
+
+/** @param {string} code */
+function referralLink(code) {
+  const origin = location.origin && location.origin !== "null" ? location.origin : "";
+  return `${origin}/?ref=${encodeURIComponent(code)}`;
+}
+
+/** Normalize a `?ref=` invite code from the URL; "" when absent or malformed. */
+function readInviteCode() {
+  try {
+    const raw = new URLSearchParams(location.search).get("ref") || "";
+    return raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 16);
+  } catch {
+    return "";
+  }
+}
+
+function renderReferral() {
+  const view = referralView;
+  const code = view?.code || "";
+  const codeInput = byId("referral-code");
+  if (codeInput) codeInput.value = code || "—";
+  const linkInput = byId("referral-link");
+  if (linkInput) linkInput.value = code ? referralLink(code) : "—";
+  const count = Number(view?.count) || 0;
+  const earned = Number(view?.daysEarned) || 0;
+  setText("referral-count", `${fmtInt(count)} invited${earned > 0 ? ` · +${fmtInt(earned)} day${earned === 1 ? "" : "s"}` : ""}`);
+  const hint = byId("referral-hint");
+  if (hint) {
+    hint.textContent = view?.referredBy?.username
+      ? `you joined with @${view.referredBy.username}'s code — share yours: a friend gets 24 hours free, you get +1 day when they sign up.`
+      : "share the link — a friend who creates an account with your code gets 24 hours free, and your plan gains a day.";
+  }
+  const host = byId("referral-list");
+  if (host) {
+    host.replaceChildren();
+    for (const entry of view?.invited || []) {
+      const row = h("div", "referral-row");
+      row.dataset.rewarded = entry.rewarded ? "true" : "false";
+      row.append(
+        h("span", "referral-who", `@${entry.username}`),
+        h("span", "muted mono referral-when", fmtWhen(entry.at || "")),
+        h("span", "pill referral-flag", entry.rewarded ? "+1 day" : "no bonus"),
+      );
+      host.append(row);
+    }
+  }
+  const empty = byId("referral-empty");
+  if (empty) empty.hidden = (view?.invited?.length || 0) > 0;
+}
+
+async function loadReferral() {
+  if (!currentUser) return;
+  try {
+    const data = await api("GET", "/api/auth/referral");
+    referralView = data?.referral || null;
+  } catch {
+    referralView = null;
+  }
+  renderReferral();
 }
 
 /* --- owner key vault ---------------------------------------------- */
@@ -2051,12 +2144,21 @@ function renderAdminUsers() {
     const planBadge = h("span", "badge badge-count", planLabel);
     planBadge.dataset.kind = planLabel === "revoked" || planLabel.includes("expired") ? "warn" : "info";
     badges.append(planBadge);
+    const invitedCount = Array.isArray(user.referrals) ? user.referrals.length : 0;
+    if (invitedCount > 0) {
+      const refBadge = h("span", "badge badge-count", `invited ${invitedCount}`);
+      refBadge.dataset.kind = "info";
+      badges.append(refBadge);
+    }
     head.append(identity, badges);
     row.append(head);
 
     if (banned) {
       const when = user.bannedAt ? fmtWhen(Date.parse(user.bannedAt)) : "";
       row.append(h("p", "user-row-note muted", `banned${when ? ` ${when}` : ""}${user.bannedReason ? ` — ${user.bannedReason}` : ""}`));
+    }
+    if (user.referredBy?.username) {
+      row.append(h("p", "user-row-note muted", `joined via @${user.referredBy.username}'s referral code`));
     }
 
     if (isSelf) {
@@ -2305,6 +2407,8 @@ function wireActions() {
     ["account-password-btn", () => changePassword(byId("account-password-btn"))],
     ["account-logout", signOut],
     ["side-logout", signOut],
+    ["referral-copy-code", () => copyText(referralView?.code || "", "referral code")],
+    ["referral-copy-link", () => copyText(referralView?.code ? referralLink(referralView.code) : "", "invite link")],
     ["license-mint", () => mintLicenses(byId("license-mint"))],
     ["admin-broadcast-send", () => sendBroadcast(byId("admin-broadcast-send"))],
     ["admin-announcements-clear", clearAnnouncements],
@@ -2418,12 +2522,13 @@ async function boot() {
   authNeedsSetup = status?.needsSetup === true;
   authSignupsOpen = status?.signupsOpen === true || authNeedsSetup;
   authLicenseRequired = status?.licenseRequired === true;
+  authReferralInvite = readInviteCode();
 
   if (status?.authenticated && status?.user) {
     enterApp(status.user);
     return;
   }
-  setAuthMode(authNeedsSetup ? "register" : "login");
+  setAuthMode(authNeedsSetup || authReferralInvite ? "register" : "login");
   lockApp("");
 }
 

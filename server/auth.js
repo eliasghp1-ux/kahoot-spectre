@@ -9,6 +9,20 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import {
+  REFERRAL_MAX_PER_USER,
+  REFERRAL_REWARD_DAYS,
+  applyReferralReward,
+  deriveReferralCode,
+  isValidReferralCode,
+  normalizeReferralCode,
+  randomReferralCode,
+  referralCodeOf,
+  referralWelcomeLicense,
+  sanitizeReferralEntry,
+  sanitizeReferredBy,
+} from "./referrals.js";
+
 const scrypt = promisify(scryptCallback);
 
 /** Cookie that carries the opaque session token. */
@@ -271,6 +285,7 @@ export class AuthStore {
 
     const users = Array.isArray(parsed?.users) ? parsed.users : [];
     const valid = [];
+    const seenCodes = new Set();
     for (const user of users) {
       if (
         user &&
@@ -291,6 +306,17 @@ export class AuthStore {
                 revoked: user.license.revoked === true,
               }
             : null;
+        // Referral codes must survive a restart too: a stored valid code is kept, a
+        // pre-referral account gets the deterministic one derived from its id, and a
+        // duplicate (hand-edited file) falls back to the derived code so lookups stay unique.
+        let referralCode = normalizeReferralCode(user.referralCode);
+        if (!isValidReferralCode(referralCode) || seenCodes.has(referralCode)) {
+          referralCode = deriveReferralCode(user.id);
+        }
+        seenCodes.add(referralCode);
+        const referrals = Array.isArray(user.referrals)
+          ? user.referrals.map(sanitizeReferralEntry).filter(Boolean).slice(-REFERRAL_MAX_PER_USER)
+          : [];
         valid.push({
           id: user.id,
           username: user.username,
@@ -316,6 +342,9 @@ export class AuthStore {
           // The entitlement snapshot MUST survive a restart: dropping it here would 402 every
           // paid operator after a deploy and erase their license on the next save.
           license: storedLicense,
+          referralCode,
+          referrals,
+          referredBy: sanitizeReferredBy(user.referredBy),
         });
       }
     }
@@ -328,7 +357,7 @@ export class AuthStore {
   /**
    * Public projection of an account. Never includes hash, salt, or params.
    * @param {any} user
-   * @returns {{id:string, username:string, displayName:string, role:string, createdAt:string, lastLoginAt:string|null, tutorialSeen:boolean, banned:boolean, bannedAt:string|null, bannedReason:string|null, license:object|null}}
+   * @returns {{id:string, username:string, displayName:string, role:string, createdAt:string, lastLoginAt:string|null, tutorialSeen:boolean, banned:boolean, bannedAt:string|null, bannedReason:string|null, license:object|null, referralCode:string, referrals:Array<object>, referredBy:object|null}}
    */
   publicUser(user) {
     return {
@@ -343,6 +372,9 @@ export class AuthStore {
       bannedAt: user.bannedAt ?? null,
       bannedReason: user.bannedReason ?? null,
       license: user.license ?? null,
+      referralCode: referralCodeOf(user),
+      referrals: Array.isArray(user.referrals) ? user.referrals.map((entry) => ({ ...entry })) : [],
+      referredBy: user.referredBy ?? null,
     };
   }
 
@@ -364,10 +396,14 @@ export class AuthStore {
    * Register an account. The first account is the owner; later accounts are operators.
    * `license` is the entitlement snapshot minted by the license layer (null when sign-ups
    * are open or this is the first-run owner).
-   * @param {{username:unknown, password:unknown, displayName?:unknown, license?:object|null}} input
+   *
+   * `referralCode` (when no `license` was supplied) resolves to an existing, unbanned
+   * account: the new account starts with a 24-hour day pass and the inviter gains a day.
+   * An unknown or banned inviter's code is refused with 400 INVALID_REFERRAL.
+   * @param {{username:unknown, password:unknown, displayName?:unknown, license?:object|null, referralCode?:unknown}} input
    * @returns {Promise<{user: object, session: {token:string, expiresAt:number}}>}
    */
-  async register({ username, password, displayName, license = null } = {}) {
+  async register({ username, password, displayName, license = null, referralCode = "" } = {}) {
     if (this.#degraded) {
       throw new AuthError(503, "account store is in a degraded state — restore users.json before registering", "STORE_DEGRADED");
     }
@@ -392,27 +428,120 @@ export class AuthStore {
     if (this.#users.some((user) => user.username === handle)) {
       throw new AuthError(409, "username already taken", "USERNAME_TAKEN");
     }
+
+    // Referral: a paid license always wins; otherwise a code resolves to its owner.
+    const wantsReferral = !license && typeof referralCode === "string" && normalizeReferralCode(referralCode) !== "";
+    let inviter = null;
+    let referral = null;
+    if (wantsReferral) {
+      const wanted = normalizeReferralCode(referralCode);
+      inviter = this.#users.find((entry) => entry.banned !== true && referralCodeOf(entry) === wanted) || null;
+      if (!inviter) throw new AuthError(400, "that referral code is not valid", "INVALID_REFERRAL");
+      referral = wanted;
+    }
+
+    let ownCode = randomReferralCode();
+    while (this.#users.some((entry) => referralCodeOf(entry) === ownCode)) ownCode = randomReferralCode();
+
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
+    const userId = randomBytes(12).toString("hex");
+
+    let nextLicense = license && typeof license === "object" ? license : null;
+    let referredBy = null;
+    if (inviter) {
+      // Owners already have unlimited access — record the invite, don't put a clock on them.
+      const bonus =
+        inviter.role === "owner"
+          ? { license: inviter.license, rewarded: false, reason: "owner" }
+          : applyReferralReward(inviter.license, now);
+      inviter.license = bonus.license;
+      if (!Array.isArray(inviter.referrals)) inviter.referrals = [];
+      inviter.referrals.push({
+        userId,
+        username: handle,
+        at: createdAt,
+        rewarded: bonus.rewarded === true,
+        reason: bonus.reason || "",
+      });
+      if (inviter.referrals.length > REFERRAL_MAX_PER_USER) {
+        inviter.referrals.splice(0, inviter.referrals.length - REFERRAL_MAX_PER_USER);
+      }
+      nextLicense = referralWelcomeLicense(now);
+      referredBy = { userId: inviter.id, username: inviter.username, code: referral, at: createdAt };
+    }
+
     const user = {
-      id: randomBytes(12).toString("hex"),
+      id: userId,
       username: handle,
       displayName: name,
       role: this.#users.length === 0 ? "owner" : "operator",
       hash: hash.toString("hex"),
       salt: salt.toString("hex"),
       params: { ...SCRYPT_PARAMS },
-      createdAt: new Date().toISOString(),
+      createdAt,
       lastLoginAt: null,
       tutorialSeen: false,
       banned: false,
       bannedAt: null,
       bannedReason: null,
       bannedBy: null,
-      license: license && typeof license === "object" ? license : null,
+      license: nextLicense,
+      referralCode: ownCode,
+      referrals: [],
+      referredBy,
     };
     this.#users.push(user);
     await this.#save();
     this.#log("ok", `auth: account created · ${handle} (${user.role})`);
+    if (inviter) {
+      const bonus = inviter.referrals[inviter.referrals.length - 1];
+      this.#log(
+        "ok",
+        `auth: referral @${inviter.username} → ${handle} (${bonus?.rewarded ? `+${REFERRAL_REWARD_DAYS} day` : `no bonus: ${bonus?.reason || "none"}`})`,
+      );
+    }
     return { user: this.publicUser(user), session: this.createSession(user.id, {}) };
+  }
+
+  /**
+   * Find a public account by its referral code.
+   * @param {unknown} code
+   * @returns {object|null}
+   */
+  findByReferralCode(code) {
+    const wanted = normalizeReferralCode(code);
+    if (!wanted) return null;
+    const user = this.#users.find((entry) => referralCodeOf(entry) === wanted);
+    return user ? this.publicUser(user) : null;
+  }
+
+  /**
+   * Referral dashboard payload for one account: its own code, who joined with it
+   * (newest first), how many days that earned, and who invited it in turn.
+   * @param {string} userId
+   * @returns {{code:string, invited:Array<{username:string, at:string|null, rewarded:boolean}>, count:number, daysEarned:number, referredBy:object|null}|null}
+   */
+  referralInfo(userId) {
+    const user = this.#users.find((entry) => entry.id === userId);
+    if (!user) return null;
+    const referrals = Array.isArray(user.referrals) ? user.referrals : [];
+    const invited = referrals
+      .slice()
+      .reverse()
+      .map((entry) => ({
+        username: entry.username || "",
+        at: entry.at ?? null,
+        rewarded: entry.rewarded === true,
+      }));
+    const rewardedCount = referrals.filter((entry) => entry.rewarded === true).length;
+    return {
+      code: referralCodeOf(user),
+      invited,
+      count: referrals.length,
+      daysEarned: rewardedCount * REFERRAL_REWARD_DAYS,
+      referredBy: user.referredBy ?? null,
+    };
   }
 
   /**

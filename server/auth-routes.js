@@ -4,6 +4,7 @@
 import { Router } from "express";
 
 import { AuthError, SESSION_COOKIE, parseCookies, serializeCookie } from "./auth.js";
+import { normalizeReferralCode } from "./referrals.js";
 import { isSecureRequest } from "./security.js";
 
 /** Synthetic account exposed when auth is explicitly disabled (--no-auth). */
@@ -137,12 +138,18 @@ export function createAuthRouter({ auth, disabled = false, signups = "closed", l
     wrap(async (req, res) => {
       if (disabled) throw new AuthError(409, "auth is disabled on this instance", "AUTH_DISABLED");
       const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+      const key = typeof body.licenseKey === "string" ? body.licenseKey.trim() : "";
+      const referralCode = normalizeReferralCode(body.referralCode);
       let reservation = null;
+      // A paid key always wins; a referral code is the free 24-hour path when no key is given.
+      let useReferral = "";
       if (!signupsAllowed()) {
         if (!licenseRequired()) throw new AuthError(403, "sign-ups are closed on this console", "SIGNUPS_CLOSED");
-        const key = typeof body.licenseKey === "string" ? body.licenseKey.trim() : "";
-        if (!key) throw new AuthError(403, "a license key is required to create an account", "LICENSE_REQUIRED");
-        reservation = licenses.reserve(key);
+        if (key) reservation = licenses.reserve(key);
+        else if (referralCode) useReferral = referralCode;
+        else throw new AuthError(403, "a license key or referral code is required to create an account", "LICENSE_REQUIRED");
+      } else if (!key && referralCode) {
+        useReferral = referralCode;
       }
       let created;
       try {
@@ -151,6 +158,7 @@ export function createAuthRouter({ auth, disabled = false, signups = "closed", l
           password: body.password,
           displayName: body.displayName,
           license: null,
+          referralCode: useReferral,
         });
         if (reservation) {
           const entitlement = await licenses.commitReservation(reservation, {
@@ -206,6 +214,26 @@ export function createAuthRouter({ auth, disabled = false, signups = "closed", l
       }
       const user = requireUser(req, res, auth);
       if (user) res.status(200).json({ ok: true, data: { user } });
+    }),
+  );
+
+  // Referral dashboard: the signed-in account's own code, who joined with it, and the
+  // days it earned. Lives under /api/auth so even an expired plan can read its code.
+  router.get(
+    "/referral",
+    wrap((req, res) => {
+      if (disabled) {
+        res.status(200).json({
+          ok: true,
+          data: { referral: { code: "", invited: [], count: 0, daysEarned: 0, referredBy: null } },
+        });
+        return;
+      }
+      const user = requireUser(req, res, auth);
+      if (!user) return;
+      const referral = auth.referralInfo(user.id);
+      if (!referral) throw new AuthError(404, "account not found", "USER_NOT_FOUND");
+      res.status(200).json({ ok: true, data: { referral } });
     }),
   );
 
