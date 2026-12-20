@@ -191,7 +191,7 @@
           <h3 class="price-name">Day pass</h3>
           <p class="price-amount"><span class="price-cur">€</span>3</p>
           <p class="price-term">24 hours</p>
-          <p class="price-rate">€3.00 / day</p>
+          <p class="price-rate">€3 / day</p>
           <a class="btn btn-line" href="#pricing" data-plan-cta="day">get a day key</a>
         </article>
         <article class="price-col price-col-featured">
@@ -199,7 +199,7 @@
           <h3 class="price-name">Week pass</h3>
           <p class="price-amount"><span class="price-cur">€</span>7</p>
           <p class="price-term">7 days</p>
-          <p class="price-rate">€1.00 / day</p>
+          <p class="price-rate">€1 / day</p>
           <a class="btn btn-paper" href="#pricing" data-plan-cta="week">get a week key</a>
         </article>
         <article class="price-col">
@@ -250,66 +250,87 @@
         <div class="checkout-head">
           <div>
             <span class="checkout-eyebrow">checkout</span>
-            <h3 class="checkout-title"><span id="checkout-plan-label">—</span></h3>
+            <h3 class="checkout-title">Pay for <span id="checkout-plan-label">your key</span></h3>
             <p class="checkout-sub" id="checkout-sub">Pick a plan and a coin, then create an order. The exact amount is yours alone — send it in one transfer and the key is issued here.</p>
           </div>
           <button type="button" class="checkout-close" id="checkout-close" aria-label="close checkout">×</button>
         </div>
-        <div class="checkout-grid">
-          <label class="checkout-field">
-            <span class="label">plan</span>
-            <select class="select" id="checkout-plan">
-              <option value="day">Day pass — €3</option>
-              <option value="week">Week pass — €7</option>
-              <option value="month">Month pass — €15</option>
-              <option value="lifetime">Lifetime — €40</option>
-            </select>
-          </label>
-          <label class="checkout-field">
-            <span class="label">coin</span>
-            <select class="select" id="checkout-coin">
-              <option value="BTC">Bitcoin (BTC)</option>
-              <option value="ETH">Ethereum (ETH)</option>
-              <option value="LTC">Litecoin (LTC)</option>
-              <option value="SOL">Solana (SOL)</option>
-            </select>
-          </label>
-        </div>
-        <div class="checkout-ticket hidden" id="checkout-ticket">
-          <div class="ticket-row">
-            <span class="ticket-key">send exactly</span>
-            <span class="ticket-val mono" id="checkout-amount">—</span>
-            <button type="button" class="ticket-copy" id="checkout-copy-amount">copy</button>
+        <div class="checkout-pick" id="checkout-pick">
+          <div class="checkout-grid">
+            <label class="checkout-field">
+              <span class="label">plan</span>
+              <select class="select" id="checkout-plan">
+                <option value="day">Day pass — €3</option>
+                <option value="week">Week pass — €7</option>
+                <option value="month">Month pass — €15</option>
+                <option value="lifetime">Lifetime — €40</option>
+              </select>
+            </label>
+            <label class="checkout-field">
+              <span class="label">coin</span>
+              <select class="select" id="checkout-coin">
+                <option value="BTC">Bitcoin (BTC)</option>
+                <option value="ETH">Ethereum (ETH)</option>
+                <option value="LTC">Litecoin (LTC)</option>
+                <option value="SOL">Solana (SOL)</option>
+              </select>
+            </label>
           </div>
-          <div class="ticket-row">
-            <span class="ticket-key" id="checkout-network">address</span>
-            <span class="ticket-val mono ticket-addr" id="checkout-address">—</span>
-            <button type="button" class="ticket-copy" id="checkout-copy-address">copy</button>
+          <div class="checkout-actions">
+            <button type="button" class="btn btn-ink" id="checkout-start">create order</button>
           </div>
-          <p class="ticket-note">Send only <strong id="checkout-coin-note">—</strong> on its own network, in one transfer. The amount holds for <span id="checkout-timer" class="mono">2:00:00</span>.</p>
-          <p class="ticket-note">BTC and LTC count on the first confirmation; ETH and SOL once the transfer confirms. Timer ran out, or sent a little short? Paste the transaction id below and check — late transfers still settle, and up to 3% short settles too.</p>
+          <p class="checkout-hint">Once an order is open, this page re-checks the chain every 12 seconds — the key appears on this slip on its own. No refresh needed.</p>
         </div>
-        <div class="checkout-tx hidden" id="checkout-tx-wrap">
-          <label class="field">
-            <span class="label">transaction id <span class="label-opt">optional — paste it if you have it</span></span>
-            <input class="input mono" id="checkout-txid" type="text" autocomplete="off" spellcheck="false" placeholder="txid / signature" />
-          </label>
+
+        <div class="checkout-order hidden" id="checkout-order">
+          <div class="checkout-bar">
+            <span class="checkout-bar-left">
+              <span class="checkout-state" id="checkout-state" data-state="open">open</span>
+              <span class="checkout-summary" id="checkout-summary">—</span>
+            </span>
+            <button type="button" class="checkout-new" id="checkout-new">new order</button>
+          </div>
+
+          <div class="checkout-ticket hidden" id="checkout-ticket">
+            <div class="ticket-row">
+              <span class="ticket-key">send exactly</span>
+              <span class="ticket-val mono" id="checkout-amount">—</span>
+              <button type="button" class="ticket-copy" id="checkout-copy-amount">copy</button>
+            </div>
+            <div class="ticket-row">
+              <span class="ticket-key" id="checkout-network">address</span>
+              <span class="ticket-val mono ticket-addr" id="checkout-address">—</span>
+              <button type="button" class="ticket-copy" id="checkout-copy-address">copy</button>
+            </div>
+            <p class="ticket-net hidden" id="checkout-net-note"></p>
+            <p class="ticket-note">Send only <strong id="checkout-coin-note">—</strong> on its own network, in one transfer.</p>
+            <p class="ticket-meta">timer <span id="checkout-timer" class="mono ticket-timer">2:00:00</span> · 15 min grace after expiry — a transfer mined late still settles: paste the txid below and check.</p>
+            <p class="ticket-note">BTC and LTC count on the first confirmation; ETH and SOL once the transfer confirms. Sent a little short? Up to 3% short still settles.</p>
+            <div class="ticket-check">
+              <div class="checkout-tx hidden" id="checkout-tx-wrap">
+                <label class="field">
+                  <span class="label">transaction id <span class="label-opt">optional — paste it if you have it</span></span>
+                  <input class="input mono" id="checkout-txid" type="text" autocomplete="off" spellcheck="false" placeholder="txid / signature" />
+                </label>
+              </div>
+              <button type="button" class="btn btn-ink hidden" id="checkout-check">i've sent it — check</button>
+            </div>
+          </div>
+
+          <div class="checkout-paid hidden" id="checkout-paid">
+            <p class="paid-tag">paid · key issued</p>
+            <p class="paid-head">Here is your key. Copy it now: the order lives in this tab, so a reload forgets it.</p>
+            <div class="paid-key-row">
+              <code class="paid-key" id="checkout-key">—</code>
+              <button type="button" class="ticket-copy paid-copy" id="checkout-copy-key">copy</button>
+            </div>
+            <a class="paid-link hidden" id="checkout-tx-link" href="#" target="_blank" rel="noopener noreferrer">view the transfer on the explorer ↗</a>
+            <p class="paid-note">Your plan starts when you redeem it, not when you paid.</p>
+            <button type="button" class="btn btn-paper" id="checkout-register">create account with this key</button>
+          </div>
         </div>
-        <div class="checkout-actions">
-          <button type="button" class="btn btn-ink" id="checkout-start">create order</button>
-          <button type="button" class="btn btn-ink hidden" id="checkout-check">i've sent it — check</button>
-        </div>
+
         <p class="checkout-status" id="checkout-status" role="status"></p>
-        <p class="checkout-hint">Once an order is open, this page re-checks the chain every 12 seconds — the key appears below on its own. No refresh needed.</p>
-        <div class="checkout-paid hidden" id="checkout-paid">
-          <p class="paid-head">Paid — here is your key. Copy it now: the order lives in this tab, so a reload forgets it.</p>
-          <div class="paid-key-row">
-            <code class="paid-key" id="checkout-key">—</code>
-            <button type="button" class="ticket-copy" id="checkout-copy-key">copy</button>
-          </div>
-          <p class="paid-note">Your plan starts when you redeem it, not when you paid.</p>
-          <button type="button" class="btn btn-ink" id="checkout-register">create account with this key</button>
-        </div>
       </section>
     </section>
 

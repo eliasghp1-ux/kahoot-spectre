@@ -1330,65 +1330,100 @@ function renderPayConfig() {
   updateCheckoutPlanLabel();
 }
 
+/** Plan id → the phrase that completes the checkout heading "Pay for …". */
+const PAY_PLAN_PHRASES = { day: "a day pass", week: "a week pass", month: "a month pass", lifetime: "lifetime" };
+
 function updateCheckoutPlanLabel() {
   const planSelect = byId("checkout-plan");
   const label = byId("checkout-plan-label");
   if (!planSelect || !label) return;
-  const chosen = planSelect.options[planSelect.selectedIndex];
-  label.textContent = chosen ? chosen.textContent : "—";
+  label.textContent = PAY_PLAN_PHRASES[planSelect.value] || "your key";
 }
 
 function renderPayOrder() {
   const order = payOrder;
+  const pick = byId("checkout-pick");
+  const orderWrap = byId("checkout-order");
   const ticket = byId("checkout-ticket");
   const check = byId("checkout-check");
   const txWrap = byId("checkout-tx-wrap");
-  const start = byId("checkout-start");
   const paid = byId("checkout-paid");
   const planSelect = byId("checkout-plan");
   const coinSelect = byId("checkout-coin");
+  const stateChip = byId("checkout-state");
+  const net = byId("checkout-net-note");
+  const txLink = byId("checkout-tx-link");
 
   const exists = Boolean(order);
+  const isPaid = Boolean(order) && order.status === "paid";
   const sub = byId("checkout-sub");
   if (sub) {
     sub.textContent = !exists
       ? "Pick a coin and open an order. The amount is the EUR price at the live rate plus a few digits that are yours alone — send it in one transfer and the key is issued here."
-      : order.status === "paid"
+      : isPaid
         ? "Payment confirmed. Copy the key below, or create your account with it."
         : "Send the exact amount in one transfer. This page re-checks the chain every 12 seconds and issues your key here the moment it confirms.";
   }
-  ticket?.classList.toggle("hidden", !exists);
-  txWrap?.classList.toggle("hidden", !exists || order.status === "paid");
-  check?.classList.toggle("hidden", !exists || order.status === "paid");
-  start?.classList.toggle("hidden", exists);
+  pick?.classList.toggle("hidden", exists);
+  orderWrap?.classList.toggle("hidden", !exists);
+  ticket?.classList.toggle("hidden", !exists || isPaid);
+  txWrap?.classList.toggle("hidden", !exists || isPaid);
+  check?.classList.toggle("hidden", !exists || isPaid);
   if (planSelect) planSelect.disabled = exists;
   if (coinSelect) coinSelect.disabled = exists;
   if (!exists) {
     paid?.classList.add("hidden");
+    setText("checkout-key", "—");
+    if (txLink) { txLink.removeAttribute("href"); txLink.classList.add("hidden"); }
     setText("checkout-timer", "2:00:00");
+    renderPayCountdown();
     return;
   }
-  setText("checkout-amount", order.amount);
+  const state = isPaid ? "paid" : order.status === "expired" ? "expired" : "open";
+  setText("checkout-amount", `${order.amount} ${order.coin}`);
   setText("checkout-address", order.address);
   setText("checkout-network", `${order.coin} address`);
   setText("checkout-coin-note", `${order.coinName || order.coin} (${order.coin})`);
+  setText("checkout-state", state);
+  if (stateChip) stateChip.dataset.state = state;
+  setText("checkout-summary", `${PAY_PLAN_NAMES[order.plan] || order.planLabel || order.plan} · €${order.eur} · ${order.coinName || order.coin} (${order.coin})`);
+  if (net) {
+    const network = String(order.network || "").trim();
+    net.textContent = network ? `network · ${network}` : "";
+    net.classList.toggle("hidden", !network);
+  }
   renderPayCountdown();
-  const isPaid = order.status === "paid";
   paid?.classList.toggle("hidden", !isPaid);
-  if (isPaid) setText("checkout-key", order.licenseKey || "—");
+  setText("checkout-key", isPaid ? order.licenseKey || "—" : "—");
+  if (txLink) {
+    const explorer = isPaid && typeof order.explorerTx === "string" && order.explorerTx.startsWith("https://") ? order.explorerTx : "";
+    if (explorer) { txLink.href = explorer; txLink.classList.remove("hidden"); }
+    else { txLink.removeAttribute("href"); txLink.classList.add("hidden"); }
+  }
 }
 
 function renderPayCountdown() {
   window.clearInterval(payTickTimer);
   payTickTimer = 0;
-  if (!payOrder) return;
+  const timer = byId("checkout-timer");
+  if (!payOrder) {
+    if (timer) delete timer.dataset.expired;
+    return;
+  }
   const paint = () => {
     if (!payOrder) return;
     const remaining = Date.parse(payOrder.expiresAt) - Date.now();
-    setText("checkout-timer", fmtCountdown(Math.max(0, remaining)));
-    if (remaining <= 0) {
+    const done = remaining <= 0 || payOrder.status === "expired";
+    setText("checkout-timer", done ? "expired" : fmtCountdown(remaining));
+    if (timer) timer.dataset.expired = done ? "true" : "false";
+    if (done) {
       window.clearInterval(payTickTimer);
       payTickTimer = 0;
+      const stateChip = byId("checkout-state");
+      if (stateChip && payOrder.status === "pending") {
+        stateChip.textContent = "expired";
+        stateChip.dataset.state = "expired";
+      }
     }
   };
   paint();
@@ -1418,11 +1453,11 @@ async function refreshPayOrder() {
     renderPayOrder();
     if (payOrder.status === "paid") {
       stopPayPolling();
-      payStatus("paid — your key is issued below.", "ok");
+      payStatus("", "");
       toast("ok", "payment confirmed — key issued");
     } else if (payOrder.status === "expired") {
       stopPayPolling();
-      payStatus("order expired — if you already sent the transfer, paste the transaction id and check.", "");
+      payStatus("order expired — a transfer mined within 15 minutes after expiry still settles: paste the transaction id and check.", "");
     }
   } catch {
     /* transient network error — the next tick retries */
@@ -1434,7 +1469,8 @@ async function startPayOrder(button) {
   const plan = byId("checkout-plan")?.value || "week";
   const coin = byId("checkout-coin")?.value || "BTC";
   payBusy = true;
-  if (button) { button.disabled = true; button.dataset.busy = "true"; }
+  const label = button ? button.textContent : "";
+  if (button) { button.disabled = true; button.dataset.busy = "true"; button.textContent = "opening order…"; }
   payStatus("opening order — fetching the live rate…", "");
   try {
     const data = await api("POST", "/api/pay/order", { plan, coin });
@@ -1443,13 +1479,13 @@ async function startPayOrder(button) {
     const txid = byId("checkout-txid");
     if (txid) txid.value = "";
     renderPayOrder();
-    payStatus("send the exact amount above, then wait — the chain is checked every few seconds.", "");
+    payStatus("order open — send the exact amount, then wait. This page re-checks the chain every 12 seconds; leave it open.", "");
     schedulePayPolling();
   } catch (error) {
     payStatus(error?.message || "could not open an order", "err");
   } finally {
     payBusy = false;
-    if (button) { button.disabled = false; delete button.dataset.busy; }
+    if (button) { button.disabled = false; delete button.dataset.busy; button.textContent = label; }
   }
 }
 
@@ -1458,7 +1494,8 @@ async function checkPayOrder(button) {
   const id = payOrder.id;
   const txid = String(byId("checkout-txid")?.value || "").trim();
   payBusy = true;
-  if (button) { button.disabled = true; button.dataset.busy = "true"; }
+  const label = button ? button.textContent : "";
+  if (button) { button.disabled = true; button.dataset.busy = "true"; button.textContent = "checking…"; }
   payStatus(txid ? "checking that transaction on-chain…" : "checking the wallet for your transfer…", "");
   try {
     const data = await api("POST", `/api/pay/order/${encodeURIComponent(id)}/check`, txid ? { txid } : {});
@@ -1467,12 +1504,12 @@ async function checkPayOrder(button) {
     renderPayOrder();
     if (payOrder.status === "paid") {
       stopPayPolling();
-      payStatus("paid — your key is issued below.", "ok");
+      payStatus("", "");
       toast("ok", "payment confirmed — key issued");
     } else if (txid) {
       payStatus("no confirmed transfer with that id yet — wait a minute and check again.", "");
     } else if (payOrder.status === "expired") {
-      payStatus("order expired — paste the transaction id if you already sent the transfer.", "");
+      payStatus("order expired — a transfer mined within 15 minutes after expiry still settles: paste the transaction id and check.", "");
     } else {
       payStatus("no matching transfer yet — keep this open, it keeps checking on its own.", "");
     }
@@ -1480,7 +1517,7 @@ async function checkPayOrder(button) {
     payStatus(error?.message || "check failed", "err");
   } finally {
     payBusy = false;
-    if (button) { button.disabled = false; delete button.dataset.busy; }
+    if (button) { button.disabled = false; delete button.dataset.busy; button.textContent = label; }
   }
 }
 
@@ -1489,6 +1526,8 @@ function resetPayOrder() {
   window.clearInterval(payTickTimer);
   payTickTimer = 0;
   payOrder = null;
+  const txid = byId("checkout-txid");
+  if (txid) txid.value = "";
   renderPayOrder();
   payStatus("", "");
 }
@@ -1553,6 +1592,7 @@ function wireCheckout() {
   bind("checkout-copy-amount", "click", () => copyCheckoutValue(payOrder?.amount, byId("checkout-copy-amount")));
   bind("checkout-copy-key", "click", () => copyCheckoutValue(payOrder?.licenseKey, byId("checkout-copy-key")));
   bind("checkout-register", "click", useCheckoutKey);
+  bind("checkout-new", "click", () => { resetPayOrder(); byId("checkout-plan")?.focus(); });
   loadPayConfig();
 }
 
