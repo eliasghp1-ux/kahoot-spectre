@@ -41,6 +41,7 @@ import { LICENSE_PLANS, LicenseStore } from "./licenses.js";
  *   POST /api/admin/announcements/clear                             → { cleared }
  *   DELETE /api/admin/announcements/:id                             → { announcement }
  *   GET  /api/admin/users                                           → { users, stats }
+ *   POST /api/admin/users/create    { username, password, displayName?, plan?, days?, role? } → { user }
  *   POST /api/admin/users/ban       { id, reason? }                 → { user, kicked }
  *   POST /api/admin/users/unban     { id }                          → { user }
  *   POST /api/admin/users/kick      { id }                          → { kicked }
@@ -1059,6 +1060,46 @@ export function createRouter({ store, engine, config, licenses = null, auth = nu
         activeLicenses: users.filter((user) => LicenseStore.entitlement(user).active).length,
       };
       respondOk(res, { users, stats });
+    }),
+  );
+
+  /**
+   * Owner-provisioned account: creates the login and attaches an active plan snapshot in
+   * one step. No session is minted — the owner hands the credentials to the holder, who
+   * signs in normally. `plan` defaults to lifetime (the account has access on creation);
+   * `days` overrides the plan's default duration; `role` is operator unless owner is asked.
+   */
+  router.post(
+    apiPaths("/admin/users/create"),
+    wrap(async (req, res) => {
+      requireOwner(req);
+      const accounts = requireAccounts();
+      const body = readBody(req);
+      const planId = body.plan === undefined || body.plan === null ? "lifetime" : requireString(body.plan, "plan", { min: 1, max: 24 });
+      const plan = LICENSE_PLANS[planId];
+      if (!plan) throw new RequestError(400, `plan must be one of ${Object.keys(LICENSE_PLANS).join(", ")}`);
+      const days =
+        plan.days === null
+          ? null
+          : body.days === undefined || body.days === null
+            ? plan.days
+            : requireInteger(body.days, "days", { min: 1, max: 3650 });
+      const role = body.role === undefined || body.role === null ? "operator" : requireString(body.role, "role", { min: 1, max: 16 });
+      if (role !== "owner" && role !== "operator") throw new RequestError(400, "role must be owner or operator");
+      const expiresAt = days === null ? null : new Date(Date.now() + days * 86_400_000).toISOString();
+      let user;
+      try {
+        user = await accounts.adminCreate({
+          username: body.username,
+          password: body.password,
+          displayName: body.displayName,
+          role,
+          license: { plan: plan.id, days, expiresAt, keyPrefix: "admin-create", revoked: false },
+        });
+      } catch (error) {
+        throw new RequestError(error.status || 400, messageForError(error));
+      }
+      respondOk(res, { user }, 201);
     }),
   );
 

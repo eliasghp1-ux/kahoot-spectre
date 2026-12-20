@@ -505,6 +505,81 @@ export class AuthStore {
   }
 
   /**
+   * Owner-created account: the same validation and persistence as `register`, except the
+   * password floor is the admin one (6), the role is chosen explicitly, and no session is
+   * minted — the holder signs in later with the credentials the owner hands over.
+   * The 20-account cap still applies.
+   * @param {{username:unknown, password:unknown, displayName?:unknown, role?:unknown, license?:object|null}} input
+   * @returns {Promise<object>} the public account
+   */
+  async adminCreate({ username, password, displayName, role = "operator", license = null } = {}) {
+    if (this.#degraded) {
+      throw new AuthError(503, "account store is in a degraded state — restore users.json before creating accounts", "STORE_DEGRADED");
+    }
+    const handle = validateUsername(username);
+    if (typeof password !== "string") {
+      throw new AuthError(400, "password must be a string", "INVALID_PASSWORD");
+    }
+    if (password.length < ADMIN_PASSWORD_MIN_LENGTH) {
+      throw new AuthError(400, `password must be at least ${ADMIN_PASSWORD_MIN_LENGTH} characters`, "INVALID_PASSWORD");
+    }
+    if (password.length > PASSWORD_MAX_LENGTH) {
+      throw new AuthError(400, `password must be at most ${PASSWORD_MAX_LENGTH} characters`, "INVALID_PASSWORD");
+    }
+    if (password.toLowerCase() === handle.toLowerCase()) {
+      throw new AuthError(400, "password must not equal the username", "INVALID_PASSWORD");
+    }
+    const name = validateDisplayName(displayName, handle);
+    if (role !== "owner" && role !== "operator") {
+      throw new AuthError(400, "role must be owner or operator", "INVALID_ROLE");
+    }
+    if (this.#users.length >= MAX_USERS) {
+      throw new AuthError(403, `account limit reached (${MAX_USERS})`, "USER_LIMIT");
+    }
+    if (this.#users.some((user) => user.username === handle)) {
+      throw new AuthError(409, "username already taken", "USERNAME_TAKEN");
+    }
+
+    const salt = randomBytes(SALT_BYTES);
+    const hash = await derive(password, salt, SCRYPT_PARAMS);
+    // Re-check after the async scrypt: a concurrent create can claim the handle or the last slot.
+    if (this.#users.length >= MAX_USERS) {
+      throw new AuthError(403, `account limit reached (${MAX_USERS})`, "USER_LIMIT");
+    }
+    if (this.#users.some((user) => user.username === handle)) {
+      throw new AuthError(409, "username already taken", "USERNAME_TAKEN");
+    }
+
+    let ownCode = randomReferralCode();
+    while (this.#users.some((entry) => referralCodeOf(entry) === ownCode)) ownCode = randomReferralCode();
+
+    const user = {
+      id: randomBytes(12).toString("hex"),
+      username: handle,
+      displayName: name,
+      role,
+      hash: hash.toString("hex"),
+      salt: salt.toString("hex"),
+      params: { ...SCRYPT_PARAMS },
+      createdAt: new Date().toISOString(),
+      lastLoginAt: null,
+      tutorialSeen: false,
+      banned: false,
+      bannedAt: null,
+      bannedReason: null,
+      bannedBy: null,
+      license: license && typeof license === "object" ? license : null,
+      referralCode: ownCode,
+      referrals: [],
+      referredBy: null,
+    };
+    this.#users.push(user);
+    await this.#save();
+    this.#log("ok", `auth: account created by owner · ${handle} (${role})`);
+    return this.publicUser(user);
+  }
+
+  /**
    * Find a public account by its referral code.
    * @param {unknown} code
    * @returns {object|null}

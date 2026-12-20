@@ -94,6 +94,23 @@ Auth is on by default. There is no default password and no seeded user:
   mint N keys for a plan, copy them, and revoke by row or by prefix. The same
   routes are `GET /api/admin/licenses`, `POST /api/admin/licenses`,
   `POST /api/admin/licenses/revoke`; they answer `403` to any non-owner.
+- The owner's **admin** tab (hidden for every non-owner) provisions accounts
+  directly: **create account** (`POST /api/admin/users/create`) makes a login
+  with a plan already attached — `plan` defaults to `lifetime`, `role` to
+  `operator` — so the holder has access the moment they sign in; **mint keys**
+  posts to `POST /api/admin/licenses`; and the roster lets the owner ban,
+  kick, reset passwords, grant/revoke plans, change roles, delete, and
+  broadcast an announcement to every signed-in console. Every admin route
+  answers `403` to a non-owner.
+- The owner can also provision an account that already has access from the
+  **admin** tab (owner only) → **create account**: username, password (6+
+  chars), optional display name, plan (`day` / `week` / `month` / `lifetime`,
+  default `lifetime`) and role (`operator` / `owner`). It calls
+  `POST /api/admin/users/create` and attaches the plan snapshot at creation, so
+  the holder signs in with the handed credentials and is already entitled. The
+  same tab's **mint keys** card calls `POST /api/admin/licenses` without leaving
+  the admin panel. All `/api/admin/*` routes answer `401` signed out and `403`
+  to non-owners.
 - The session cookie `spectre_session` is `HttpOnly`, `SameSite=Strict`, and
   lives in server memory — restarting the server signs everyone out. It gains
   `Secure` automatically when the request arrives over HTTPS (or from a trusted
@@ -342,6 +359,22 @@ Owner vault routes (owner only):
 | `GET` | `/api/admin/licenses` | — → `{ licenses, stats, plans, access }` (public records: id, prefix, plan, days, status, note, redeemedByName, expiresAt — never the hash or the key) |
 | `POST` | `/api/admin/licenses` | `{ count? (1–100), plan? ("day"\|"week"\|"month"\|"lifetime"), days?, note? }` → `{ keys, records }` (the plaintext keys appear in this response only) |
 | `POST` | `/api/admin/licenses/revoke` | `{ id }` or `{ prefix }` → `{ license }` |
+
+Owner admin routes (owner only):
+
+| Method | Route | Body |
+|---|---|---|
+| `POST` | `/api/admin/users/create` | `{ username, password, displayName?, plan?, days?, role? }` → `201 { user }` — account with an active license snapshot attached (`plan` defaults to `lifetime`, `role` to `operator`; admin password floor 6; no session minted) |
+| `GET` | `/api/admin/users` | — → `{ users, stats }` (`total`, `owners`, `banned`, `online`, `activeLicenses`) |
+| `POST` | `/api/admin/users/ban` · `unban` · `kick` · `delete` | `{ id, reason? }` / `{ id }` |
+| `POST` | `/api/admin/users/role` · `password` · `license` · `revoke-license` | `{ id, role }` / `{ id, password }` / `{ id, plan, days? }` / `{ id }` |
+| `GET` / `POST` | `/api/admin/announcements` (also `POST /api/admin/announcements/clear`, `DELETE /api/admin/announcements/:id`) | `{ text, level? }` |
+| `POST` | `/api/admin/users/create` | `{ username, password (6+), displayName?, plan? ("lifetime" default), days?, role? ("operator" default \| "owner") }` → `201 { user }` — creates the login with an active plan snapshot already attached (`keyPrefix: "admin-create"`); no session is minted for the caller |
+
+Other owner routes under `/api/admin/*` (accounts roster, ban/unban/kick, role,
+password, license grant/revoke, delete; announcements; orders; pay-health) follow
+the same `requireOwner` guard — `401` signed out, `403` to non-owners. See the
+route table at the top of `server/routes.js`.
 
 Console routes:
 

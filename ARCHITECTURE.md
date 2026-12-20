@@ -465,6 +465,22 @@ Owner license vault (`server/routes.js`, `requireOwner`; `403` to non-owners):
 - `GET  /api/admin/licenses` → `{ licenses, stats, plans, access }` — public records only (`id, prefix, plan, days, note, createdAt, redeemedBy, redeemedByName, redeemedAt, expiresAt, revokedAt, status`; never the hash or full key)
 - `POST /api/admin/licenses` `{ count? (1–100), plan? ("day"|"week"|"month"|"lifetime"), days?, note? }` → `{ keys, records }` — plaintext `SPECTRE-XXXXX-XXXXX-XXXXX` keys appear in this response only
 - `POST /api/admin/licenses/revoke` `{ id? | prefix? }` → `{ license }` — also flips the account license snapshot to revoked when the key was redeemed
+- `POST /api/admin/users/create` `{ username, password, displayName?, plan?, days?, role? }` → `201 { user }` — owner-provisioned account that already has access: `plan` defaults to `lifetime` (validated against `LICENSE_PLANS`), `days` (1–3650) overrides a dated plan's length, `role` is `operator` (default) or `owner`, password floor is the admin one (6). The plan snapshot `{ plan, days, expiresAt, keyPrefix: "admin-create", revoked: false }` is stored on the account at creation, so the holder signs in and is entitled immediately; no session is minted for the caller. Errors: `400` invalid input, `409 USERNAME_TAKEN`, `403 USER_LIMIT` (20-account cap), `503 STORE_DEGRADED`.
+
+Owner account & announcement routes (same `requireOwner` guard; full list at the top of `server/routes.js`): `GET /api/admin/users` → `{ users, stats }`, `POST /api/admin/users/{ban,unban,kick,delete,role,password,license,revoke-license}`, `GET|POST /api/admin/announcements`, `POST /api/admin/announcements/clear`, `DELETE /api/admin/announcements/:id`, `GET /api/announcements` (any signed-in user), `GET /api/admin/orders`, `GET /api/admin/pay-health`.
+
+Owner accounts console (`server/routes.js`, `requireOwner`; `403` to non-owners — v1.2.5, create route v1.2.9):
+
+- `GET  /api/admin/users` → `{ users, stats }` — public accounts with an `online` flag; `stats = { total, owners, banned, online, activeLicenses }`
+- `POST /api/admin/users/create` `{ username, password, displayName?, plan?, days?, role? }` → `201 { user }` — provisions a login that already holds an active license snapshot (`plan` defaults to `"lifetime"`, `role` defaults to `"operator"`, `days` 1–3650 overrides a dated plan, lifetime ignores `days`). The snapshot is `{ plan, days, expiresAt, keyPrefix: "admin-create", revoked: false }`, so `LicenseStore.entitlement(user).active === true` the moment the account exists. No session is minted: the owner hands the credentials over and the holder signs in normally. Password floor is the admin floor (6 chars); the 20-account cap applies; duplicate handle → `409`, unknown plan/role or bad input → `400`.
+- `POST /api/admin/users/ban` `{ id, reason? }` → `{ user, kicked }` — sets `banned`, drops sessions, cuts sockets (`banned by owner`); owners cannot be banned
+- `POST /api/admin/users/unban` `{ id }` → `{ user }`
+- `POST /api/admin/users/kick` `{ id }` → `{ kicked }` — cuts live sockets only
+- `POST /api/admin/users/role` `{ id, role }` → `{ user }` — `owner` | `operator`; the last owner cannot be demoted
+- `POST /api/admin/users/password` `{ id, password }` → `{ user, kicked }` — admin floor 6, revokes sessions
+- `POST /api/admin/users/license` `{ id, plan, days? }` → `{ user }` — grant/replace the snapshot (`keyPrefix: "admin-grant"`)
+- `POST /api/admin/users/revoke-license` `{ id }` → `{ user, kicked }` — flips `revoked: true` and cuts sockets
+- `POST /api/admin/users/delete` `{ id }` → `{ deleted, kicked }` — frees the handle; self-delete refused
 
 Console routes:
 
@@ -506,7 +522,8 @@ export class AuthStore {
   get file(); hasUsers(); get userCount()
   async load()
   publicUser(user); findById(id)
-  async register({ username, password, displayName? }) // → { user, session }
+  async register({ username, password, displayName?, license?, referralCode? }) // → { user, session }
+  async adminCreate({ username, password, displayName?, role?, license? })    // → public user, no session (owner-provisioned; password floor 6)
   async login({ username, password, ip?, userAgent? }) // → { user, session }
   createSession(userId, { ip?, userAgent? })            // → { token, expiresAt }
   authenticate(token)                                   // → public user | null
@@ -650,7 +667,7 @@ run the same director and stop once no spam bots remain.
 `index.html` must contain these ids/classes; `app.js` and `stealth.js` may only query these.
 
 Top bar: `#conn-dot`, `#conn-label`, `#demo-badge`, `#target-chip`, `#clock`, `#stealth-btn`, `#report-btn`, `#reset-btn`, `#who-name`, `#side-logout`.
-Console tabs: `#console-tabs[role="tablist"]` with `#tab-play`, `#tab-bots`, `#tab-system` (`.console-tab[data-panel-tab="play|bots|system"]`, `aria-selected`), and three panels `.panel[data-panel="play|bots|system"]` (`#panel-play`, `#panel-bots`, `#panel-system`); exactly one panel visible. `setPanel(name)` flips `hidden` + `.active` and mirrors the tab in `location.hash`; `wireTabs()` applies the initial hash.
+Console tabs: `#console-tabs[role="tablist"]` with `#tab-play`, `#tab-bots`, `#tab-system`, `#tab-admin` (`.console-tab[data-panel-tab="play|bots|system|admin"]`, `aria-selected`), and four panels `.panel[data-panel="play|bots|system|admin"]` (`#panel-play`, `#panel-bots`, `#panel-system`, `#panel-admin`; `#tab-admin` and `#panel-admin` start `hidden` and only a `role === "owner"` account can open them); exactly one panel visible. `setPanel(name)` flips `hidden` + `.active` and mirrors the tab in `location.hash`; `wireTabs()` applies the initial hash.
 
 Play panel (`#panel-play`):
 - Target: `#pin-input`, `#target-btn`, `#target-status`, `#target-progress-wrap`, `#target-progress`, `#target-pin`, `#target-title`, `#quiz-input`, `#oracle-load-btn`.
@@ -667,6 +684,13 @@ System panel (`#panel-system`):
 - Recon: `#recon-state`, `#recon-start`, `#recon-end`, `#recon-concurrency`, `#recon-run`, `#recon-stop`, `#recon-scanned`, `#recon-found`, `#recon-list`.
 - Access keys vault (owner only; app hides the card for non-owners): `#licenses-card`, `#license-access-badge`, `#license-stats`, `#license-plan`, `#license-count`, `#license-note`, `#license-mint`, `#license-keys` (plaintext keys, shown once after mint), `#license-list`, `#license-empty`; rows `.lic-row`.
 - Account: `#account-card`, `#account-name`, `#account-username`, `#account-role`, `#account-plan`, `#account-display`, `#account-save`, `#account-current`, `#account-new`, `#account-password-btn`, `#account-logout`, `#account-msg`.
+
+Admin panel (`#panel-admin`, owner only; `#tab-admin` hidden for everyone else):
+- Broadcast: `#admin-broadcast-text`, `#admin-broadcast-level`, `#admin-broadcast-send`, `#admin-broadcast-count`, `#admin-online`, `#admin-announcements`, `#admin-announcements-empty`, `#admin-announcements-clear`.
+- Overview: `#admin-stats`, `#admin-stat-total`, `#admin-stat-online`, `#admin-stat-active`, `#admin-stat-banned`, `#admin-stat-owners`, `#admin-refresh`.
+- Create account (v1.2.9): `#admin-create-card`, `#admin-create-msg` (status badge), `#admin-create-username`, `#admin-create-password`, `#admin-create-display`, `#admin-create-plan` (default `lifetime`), `#admin-create-role` (default `operator`), `#admin-create-btn` — posts to `POST /api/admin/users/create`.
+- Mint keys (v1.2.9): `#admin-keys-card`, `#admin-keys-stats`, `#admin-key-plan`, `#admin-key-count`, `#admin-key-note`, `#admin-key-mint`, `#admin-key-keys` (one-shot plaintext output, `hidden` until minted) — posts to `POST /api/admin/licenses`.
+- Roster: `#admin-ban-reason`, `#admin-users`, `#admin-users-empty`, `#admin-users-count`; rows `.user-row`.
 
 Landing (outside the app shell; shown while `body.auth-locked`): `#landing`, `.land-nav`, `#landing-enter` (calls `focusAccess()` → scrolls `#auth-screen` into view and focuses `#auth-username`), section anchors `#how`, `#features`, `#pricing`, `#faq`, and `#have-key-link`.
 

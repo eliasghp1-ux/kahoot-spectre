@@ -1037,6 +1037,9 @@ body.auth-locked :focus-visible { outline-color: #111111; }
 .lic-row[data-status="revoked"] .lic-plan,
 .lic-row[data-status="revoked"] .lic-who { color: var(--dim); }
 
+.admin-create-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.admin-create-form .admin-create-submit .btn { width: 100%; }
+
 /* ── announcement bar ──────────────────────────────────────────────── */
 
 .announce {
@@ -1167,6 +1170,7 @@ body.auth-locked :focus-visible { outline-color: #111111; }
   .q-body { flex-direction: column; }
   .timer { width: 100%; }
   .license-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .admin-create-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .referral-code-row { grid-template-columns: minmax(0, 1fr); }
   .lic-row { grid-template-columns: 120px 64px 80px minmax(0, 1fr) auto; }
   .lic-row .lic-when { display: none; }
@@ -1206,6 +1210,7 @@ body.auth-locked :focus-visible { outline-color: #111111; }
   .bot-row, .bot-head { grid-template-columns: minmax(0, 1fr) 48px 48px; }
   .bot-head span:nth-child(2), .bot-row .bot-tag { display: none; }
   .license-form { grid-template-columns: minmax(0, 1fr); }
+  .admin-create-form { grid-template-columns: minmax(0, 1fr); }
   .lic-row { grid-template-columns: minmax(0, 1fr) auto auto; }
   .lic-row .lic-plan, .lic-row .lic-who { display: none; }
 }

@@ -423,3 +423,100 @@ test("owner manages accounts over HTTP: list, ban/unban, kick, role, password, p
     await ctx.close();
   }
 });
+
+test("owner mints an account that already has access: default lifetime, plan/days/role options, validation", async () => {
+  const ctx = await boot();
+  try {
+    // Guards: anonymous and operator callers are refused.
+    const anonymous = await ctx.call("POST", "/api/admin/users/create", { body: { username: "ghost", password: "ghost-secret-1" } });
+    assert.equal(anonymous.status, 403);
+    const asOperator = await ctx.call("POST", "/api/admin/users/create", { token: ctx.operator.token, body: { username: "ghost", password: "ghost-secret-1" } });
+    assert.equal(asOperator.status, 403);
+    assert.match(asOperator.json.error, /owner account required/);
+    assert.equal(ctx.auth.listUsers().some((user) => user.username === "ghost"), false, "refused calls create nothing");
+
+    // Happy path: plan omitted → lifetime access snapshot attached at creation, no session minted.
+    const created = await ctx.call("POST", "/api/admin/users/create", {
+      token: ctx.owner.token,
+      body: { username: "guest", password: "guest-pass-1", displayName: "Guest One" },
+    });
+    assert.equal(created.status, 201);
+    const user = created.json.data.user;
+    assert.equal(user.username, "guest");
+    assert.equal(user.displayName, "Guest One");
+    assert.equal(user.role, "operator");
+    assert.equal(user.banned, false);
+    assert.deepEqual(user.license, { plan: "lifetime", days: null, expiresAt: null, keyPrefix: "admin-create", revoked: false });
+    assert.equal(LicenseStore.entitlement(user).active, true, "account has access the moment it exists");
+    assert.equal(created.json.data.session, undefined, "the owner is not signed in as the new account");
+    assert.equal(ctx.auth.authenticate(ctx.owner.token)?.username, "elias", "owner session untouched");
+
+    // The holder can sign in with the credentials the owner hands over.
+    const login = await ctx.auth.login({ username: "guest", password: "guest-pass-1" });
+    assert.equal(login.user.id, user.id);
+    assert.equal(login.user.license.plan, "lifetime");
+    assert.equal(LicenseStore.entitlement(login.user).active, true);
+
+    // Plan options: week → dated 7 days out; month with explicit days override; lifetime ignores days.
+    const week = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "weeker", password: "weeker-pass-1", plan: "week" } });
+    assert.equal(week.status, 201);
+    assert.equal(week.json.data.user.license.plan, "week");
+    assert.equal(week.json.data.user.license.days, 7);
+    const weekExpires = Date.parse(week.json.data.user.license.expiresAt);
+    assert.ok(weekExpires > Date.now() + 6.9 * 86_400_000 && weekExpires < Date.now() + 7.1 * 86_400_000, "7-day expiry");
+    assert.equal(LicenseStore.entitlement(week.json.data.user).active, true);
+    assert.equal(week.json.data.user.displayName, "weeker", "displayName defaults to the handle");
+
+    const shortMonth = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "shorty", password: "shorty-pass-1", plan: "month", days: 3 } });
+    assert.equal(shortMonth.status, 201);
+    assert.equal(shortMonth.json.data.user.license.days, 3);
+    const shortExpires = Date.parse(shortMonth.json.data.user.license.expiresAt);
+    assert.ok(shortExpires > Date.now() + 2.9 * 86_400_000 && shortExpires < Date.now() + 3.1 * 86_400_000, "days override wins");
+
+    const lifetimeWithDays = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "forever", password: "forever-pass-1", plan: "lifetime", days: 5 } });
+    assert.equal(lifetimeWithDays.status, 201);
+    assert.equal(lifetimeWithDays.json.data.user.license.expiresAt, null, "lifetime never expires");
+    assert.equal(lifetimeWithDays.json.data.user.license.days, null);
+
+    // Owner role can be granted at creation and the account can act as owner immediately.
+    const secondOwner = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "partner", password: "partner-pass-1", role: "owner" } });
+    assert.equal(secondOwner.status, 201);
+    assert.equal(secondOwner.json.data.user.role, "owner");
+    const partnerLogin = await ctx.auth.login({ username: "partner", password: "partner-pass-1" });
+    const roster = await ctx.call("GET", "/api/admin/users", { token: partnerLogin.session.token });
+    assert.equal(roster.status, 200, "created owner opens owner routes");
+    assert.equal(roster.json.data.users.length, 7, "elias + buyer + 5 created");
+    assert.equal(roster.json.data.stats.activeLicenses, 5, "every created account is active");
+    assert.equal(roster.json.data.stats.owners, 2);
+
+    // Validation: duplicates, unknown plan, unknown role, short password, bad username, bad days.
+    const duplicate = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "guest", password: "another-pass-1" } });
+    assert.equal(duplicate.status, 409);
+    const badPlan = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "nobody1", password: "nobody-pass-1", plan: "forever" } });
+    assert.equal(badPlan.status, 400);
+    const badRole = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "nobody2", password: "nobody-pass-2", role: "root" } });
+    assert.equal(badRole.status, 400);
+    const shortPassword = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "nobody3", password: "12345" } });
+    assert.equal(shortPassword.status, 400);
+    const sameAsName = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "nobody4", password: "NOBODY4" } });
+    assert.equal(sameAsName.status, 400);
+    const badUsername = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "A!", password: "nobody-pass-5" } });
+    assert.equal(badUsername.status, 400);
+    const badDays = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "nobody6", password: "nobody-pass-6", plan: "month", days: 0 } });
+    assert.equal(badDays.status, 400);
+    const tooManyDays = await ctx.call("POST", "/api/admin/users/create", { token: ctx.owner.token, body: { username: "nobody7", password: "nobody-pass-7", plan: "month", days: 4000 } });
+    assert.equal(tooManyDays.status, 400);
+    const rejected = ctx.auth.listUsers().filter((entry) => entry.username.startsWith("nobody") || entry.username === "nobody4");
+    assert.deepEqual(rejected, [], "rejected creates leave no account behind");
+
+    // The created account flows through the existing owner routes (re-grant plan, delete).
+    const regrant = await ctx.call("POST", "/api/admin/users/license", { token: ctx.owner.token, body: { id: user.id, plan: "month" } });
+    assert.equal(regrant.status, 200);
+    assert.equal(regrant.json.data.user.license.plan, "month");
+    const deleted = await ctx.call("POST", "/api/admin/users/delete", { token: ctx.owner.token, body: { id: user.id } });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.json.data.deleted, true);
+  } finally {
+    await ctx.close();
+  }
+});

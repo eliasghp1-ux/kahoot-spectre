@@ -1814,9 +1814,9 @@ async function copyText(text, label) {
   }
 }
 
-/** @param {string[]} keys */
-function showMintedKeys(keys) {
-  const host = byId("license-keys");
+/** @param {string[]} keys @param {string} [hostId] */
+function showMintedKeys(keys, hostId = "license-keys") {
+  const host = byId(hostId);
   if (!host) return;
   host.replaceChildren();
   if (keys.length === 0) { host.hidden = true; return; }
@@ -1841,6 +1841,7 @@ function renderLicenses() {
   } else {
     setText("license-stats", "0 unused");
   }
+  setText("admin-keys-stats", stats ? `${fmtInt(stats.unused)} unused` : "0 unused");
   const accessBadge = byId("license-access-badge");
   if (accessBadge) {
     accessBadge.textContent = access ? `${access} mode` : "license";
@@ -1892,6 +1893,9 @@ function renderLicenses() {
   }
   const empty = byId("license-empty");
   if (empty) empty.hidden = licenses.length > 0;
+  syncAdminPlanSelects();
+  const adminKeyStats = byId("admin-keys-stats");
+  if (adminKeyStats) adminKeyStats.textContent = stats ? `${fmtInt(stats.unused)} unused` : "0 unused";
 }
 
 async function loadLicenses() {
@@ -1947,10 +1951,10 @@ const ANNOUNCEMENT_TEXT_MAX = 280;
 const ANNOUNCEMENT_STORE_MAX = 50;
 const ANNOUNCEMENT_DISMISS_KEY = "spectre-announcement-dismissed";
 const ADMIN_PLAN_FALLBACK = [
-  { id: "day", label: "24 hours" },
-  { id: "week", label: "7 days" },
-  { id: "month", label: "30 days" },
-  { id: "lifetime", label: "lifetime" },
+  { id: "day", label: "24 hours", days: 1 },
+  { id: "week", label: "7 days", days: 7 },
+  { id: "month", label: "30 days", days: 30 },
+  { id: "lifetime", label: "lifetime", days: null },
 ];
 
 /** Newest first, same order the server returns. */
@@ -2263,6 +2267,76 @@ function refreshAdmin() {
   return Promise.all([loadAdminUsers(), loadAnnouncements()]);
 }
 
+/** Fill the admin-tab plan selects from the server plan list (falls back to the four known plans). */
+function syncAdminPlanSelects() {
+  const plans = Array.isArray(licenseView.plans) && licenseView.plans.length > 0 ? licenseView.plans : ADMIN_PLAN_FALLBACK;
+  for (const id of ["admin-key-plan", "admin-create-plan"]) {
+    const select = byId(id);
+    if (!select || select.dataset.synced === "true") continue;
+    select.dataset.synced = "true";
+    const currentValue = select.value;
+    select.replaceChildren();
+    for (const plan of plans) {
+      const duration = plan.days === null || plan.days === undefined ? "never expires" : plan.label || `${plan.days} day${plan.days === 1 ? "" : "s"}`;
+      const option = h("option", null, `${plan.id} — ${duration}`);
+      option.value = plan.id;
+      select.append(option);
+    }
+    select.value = plans.some((plan) => plan.id === currentValue) ? currentValue : plans[0]?.id || "month";
+  }
+}
+
+/** @param {HTMLElement|null} button */
+function createAdminUser(button) {
+  const username = String(byId("admin-create-username")?.value || "").trim().toLowerCase();
+  const password = String(byId("admin-create-password")?.value || "");
+  const displayName = String(byId("admin-create-display")?.value || "").trim();
+  const plan = byId("admin-create-plan")?.value || "lifetime";
+  const role = byId("admin-create-role")?.value === "owner" ? "owner" : "operator";
+  if (!/^[a-z0-9][a-z0-9._-]{2,23}$/.test(username)) {
+    toast("warn", "username must be 3–24 chars: letters, digits, dot, dash or underscore");
+    byId("admin-create-username")?.focus();
+    return Promise.resolve(null);
+  }
+  if (password.length < 6) {
+    toast("warn", "password needs at least 6 characters");
+    byId("admin-create-password")?.focus();
+    return Promise.resolve(null);
+  }
+  return withBusy(button, async () => {
+    const body = { username, password, plan, role };
+    if (displayName) body.displayName = displayName;
+    const data = await api("POST", "/api/admin/users/create", body);
+    const created = data?.user;
+    for (const id of ["admin-create-username", "admin-create-password", "admin-create-display"]) {
+      const input = byId(id);
+      if (input) input.value = "";
+    }
+    const label = `created @${created?.username || username}`;
+    setText("admin-create-msg", label);
+    toast("ok", `${label} · ${plan} access`);
+    await loadAdminUsers();
+    await loadLicenses();
+    return data;
+  });
+}
+
+/** @param {HTMLElement|null} button */
+function mintAdminKeys(button) {
+  const plan = byId("admin-key-plan")?.value || "month";
+  const count = Math.max(1, Math.min(100, Number(byId("admin-key-count")?.value) || 1));
+  const note = String(byId("admin-key-note")?.value || "").trim();
+  return withBusy(button, async () => {
+    const data = await api("POST", "/api/admin/licenses", { plan, count, note });
+    showMintedKeys(Array.isArray(data?.keys) ? data.keys : [], "admin-key-keys");
+    const noteInput = byId("admin-key-note");
+    if (noteInput) noteInput.value = "";
+    toast("ok", `${count} ${plan} key${count === 1 ? "" : "s"} minted`);
+    await loadLicenses();
+    return data;
+  });
+}
+
 /** @param {any} user */
 async function banUser(user) {
   const reason = String(byId("admin-ban-reason")?.value || "").trim();
@@ -2421,6 +2495,8 @@ function wireActions() {
     ["referral-copy-link", () => copyText(referralView?.code ? referralLink(referralView.code) : "", "invite link")],
     ["license-mint", () => mintLicenses(byId("license-mint"))],
     ["admin-broadcast-send", () => sendBroadcast(byId("admin-broadcast-send"))],
+    ["admin-create-btn", () => createAdminUser(byId("admin-create-btn"))],
+    ["admin-key-mint", () => mintAdminKeys(byId("admin-key-mint"))],
     ["admin-announcements-clear", clearAnnouncements],
     ["admin-refresh", refreshAdmin],
     ["announcement-dismiss", dismissAnnouncement],
@@ -2430,6 +2506,8 @@ function wireActions() {
   bind("admin-broadcast-text", "keydown", (event) => {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) byId("admin-broadcast-send")?.click();
   });
+  bind("admin-create-username", "keydown", (event) => { if (event.key === "Enter") byId("admin-create-btn")?.click(); });
+  bind("admin-create-password", "keydown", (event) => { if (event.key === "Enter") byId("admin-create-btn")?.click(); });
 
   bind("pin-input", "keydown", (event) => { if (event.key === "Enter") byId("target-btn")?.click(); });
   bind("pin-input", "input", (event) => {

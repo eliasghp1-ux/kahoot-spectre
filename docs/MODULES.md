@@ -522,6 +522,17 @@ revoke control per row. Non-owners never see the card and get `403` from the adm
 Register tab shows `#auth-license-field` when `/api/auth/status` reports `licenseRequired`
 (i.e. `license` mode, owner exists); the submitted key travels as `licenseKey`.
 
+**Owner provisioning (v1.2.9).** The owner-only **admin** tab also carries two cards that
+work without leaving the panel: `#admin-create-card` creates an account that already has
+access (`POST /api/admin/users/create`, `AuthStore.adminCreate` — username, password ≥ 6,
+optional display name, plan default `lifetime`, role default `operator`; the license snapshot
+`{ plan, days, expiresAt, keyPrefix: "admin-create", revoked: false }` is attached at
+creation, no session is minted for the caller, the 20-account cap and duplicate check still
+apply, and the holder signs in later with the handed credentials) and `#admin-keys-card`
+mints access keys (`POST /api/admin/licenses`, 1–100 keys, plan, optional note) and shows the
+one-shot plaintext output in `#admin-key-keys`. Both plan selects are synced from the server
+plan list (`syncAdminPlanSelects`).
+
 **Limits.**
 - One key, one account. A redeemed key cannot be reused; the owner mints a new one.
 - Revocation cuts live sockets on the next state broadcast (≤ 80 ms throttle) and flips the

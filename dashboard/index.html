@@ -825,6 +825,63 @@
           </div>
         </section>
 
+        <section class="card admin-create-card" id="admin-create-card" aria-label="create account">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">create account</h2>
+              <p class="card-sub">provision a ready account with a plan already attached — hand over the username and password, they sign in with access</p>
+            </div>
+            <span class="badge badge-count" id="admin-create-msg" role="status">ready</span>
+          </div>
+          <div class="form-grid admin-create-form">
+            <label class="field"><span class="label">username</span><input class="input mono" id="admin-create-username" type="text" maxlength="24" placeholder="3–24 chars: a–z 0–9 . _ -" autocomplete="off" spellcheck="false" /></label>
+            <label class="field"><span class="label">password</span><input class="input" id="admin-create-password" type="text" maxlength="200" placeholder="min 6 characters" autocomplete="off" spellcheck="false" /></label>
+            <label class="field"><span class="label">display name (optional)</span><input class="input" id="admin-create-display" type="text" maxlength="32" placeholder="defaults to username" autocomplete="off" /></label>
+            <label class="field">
+              <span class="label">plan</span>
+              <select class="select" id="admin-create-plan">
+                <option value="day">day — 24 hours</option>
+                <option value="week">week — 7 days</option>
+                <option value="month">month — 30 days</option>
+                <option value="lifetime" selected>lifetime — never expires</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="label">role</span>
+              <select class="select" id="admin-create-role">
+                <option value="operator" selected>operator</option>
+                <option value="owner">owner — full admin access</option>
+              </select>
+            </label>
+            <div class="field admin-create-submit"><span class="label">issue</span><button class="btn btn-primary" id="admin-create-btn" type="button">create account</button></div>
+          </div>
+        </section>
+
+        <section class="card admin-keys-card" id="admin-keys-card" aria-label="mint access keys">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">mint keys</h2>
+              <p class="card-sub">generate access keys — each key opens one account for the length of its plan</p>
+            </div>
+            <span class="badge badge-count" id="admin-keys-stats">0 unused</span>
+          </div>
+          <div class="form-grid license-form">
+            <label class="field">
+              <span class="label">plan</span>
+              <select class="select" id="admin-key-plan">
+                <option value="day">day — 24 hours</option>
+                <option value="week">week — 7 days</option>
+                <option value="month" selected>month — 30 days</option>
+                <option value="lifetime">lifetime — never expires</option>
+              </select>
+            </label>
+            <label class="field"><span class="label">how many</span><input class="input" id="admin-key-count" type="number" min="1" max="100" step="1" value="1" /></label>
+            <label class="field"><span class="label">note</span><input class="input" id="admin-key-note" type="text" maxlength="80" placeholder="buyer / reseller" /></label>
+            <div class="field license-mint-field"><span class="label">issue</span><button class="btn btn-primary" id="admin-key-mint" type="button">mint keys</button></div>
+          </div>
+          <div class="keys-out" id="admin-key-keys" hidden></div>
+        </section>
+
         <section class="card admin-history-card" aria-label="broadcast history">
           <div class="card-head">
             <div>

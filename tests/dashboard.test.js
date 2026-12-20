@@ -340,3 +340,44 @@ test("referral system: invite code field, referral card, and dashboard calls are
   assert.match(css, /\.referral-code-row/);
   assert.match(css, /\.referral-row\[data-rewarded="true"\]/);
 });
+
+test("owner provisioning: create-account card and admin mint-keys card are wired to the API", () => {
+  for (const id of [
+    "admin-create-card", "admin-create-msg", "admin-create-username", "admin-create-password", "admin-create-display",
+    "admin-create-plan", "admin-create-role", "admin-create-btn",
+    "admin-keys-card", "admin-keys-stats", "admin-key-plan", "admin-key-count", "admin-key-note", "admin-key-mint", "admin-key-keys",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
+  }
+  // Both cards live inside the owner-only admin panel, not the public vault card.
+  const adminPanel = html.slice(html.indexOf('data-panel="admin"'), html.indexOf('id="stealth"'));
+  for (const id of ["admin-create-card", "admin-create-username", "admin-create-password", "admin-create-plan", "admin-create-role", "admin-create-btn", "admin-keys-card", "admin-key-plan", "admin-key-count", "admin-key-mint", "admin-key-keys"]) {
+    assert.match(adminPanel, new RegExp(`id="${id}"`), `#${id} sits in the admin panel`);
+  }
+  assert.match(adminPanel, /id="admin-create-plan"[\s\S]*?<option value="lifetime" selected>/, "create-account defaults to lifetime access");
+  assert.match(adminPanel, /id="admin-create-role"[\s\S]*?<option value="operator" selected>/, "role defaults to operator");
+  assert.match(adminPanel, /id="admin-key-keys"[^>]*hidden/, "minted keys output starts hidden");
+  assert.match(html, /id="admin-create-password"[^>]*placeholder="min 6 characters"/);
+
+  // JS: functions, route, click map, enter-to-submit.
+  for (const fn of ["syncAdminPlanSelects", "createAdminUser", "mintAdminKeys"]) {
+    assert.match(js, new RegExp(`function ${fn}\\(`), `${fn} exists`);
+  }
+  assert.match(js, /function showMintedKeys\(keys, hostId = "license-keys"\)/);
+  assert.match(js, /api\("POST", "\/api\/admin\/users\/create"/);
+  assert.match(js, /api\("POST", "\/api\/admin\/licenses", \{ plan, count, note \}\)/);
+  assert.match(js, /\["admin-create-btn", \(\) => createAdminUser\(byId\("admin-create-btn"\)\)\]/);
+  assert.match(js, /\["admin-key-mint", \(\) => mintAdminKeys\(byId\("admin-key-mint"\)\)\]/);
+  assert.match(js, /bind\("admin-create-username", "keydown"/);
+  assert.match(js, /bind\("admin-create-password", "keydown"/);
+  assert.match(js, /showMintedKeys\(Array\.isArray\(data\?\.keys\) \? data\.keys : \[\], "admin-key-keys"\)/);
+  assert.match(js, /setText\("admin-create-msg", label\)/);
+  assert.match(js, /body = \{ username, password, plan, role \}/);
+  assert.match(js, /syncAdminPlanSelects\(\)/);
+  assert.match(js, /ADMIN_PLAN_FALLBACK = \[[\s\S]*?id: "lifetime"[\s\S]*?days: null/);
+
+  // CSS: three-column form on desktop, collapsing with the other owner forms.
+  assert.match(css, /\.admin-create-form \{ grid-template-columns: repeat\(3, minmax\(0, 1fr\)\); \}/);
+  assert.match(css, /@media \(max-width: 900px\) \{[\s\S]*?\.admin-create-form \{ grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\); \}/);
+  assert.match(css, /@media \(max-width: 560px\) \{[\s\S]*?\.admin-create-form \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+});
