@@ -235,3 +235,20 @@ test("owner key vault is wired from the UI to /api/admin/licenses", () => {
   assert.match(js, /\/api\/admin\/licenses\/revoke/);
   assert.match(js, /\["license-mint",/);
 });
+
+test("share card: og/twitter meta, canonical, og-card.png served, and X share link", () => {
+  assert.match(html, /<link rel="canonical" href="https:\/\/kahoothack\.cv\/" \/>/);
+  assert.match(html, /<meta property="og:type" content="website" \/>/);
+  assert.match(html, /<meta property="og:url" content="https:\/\/kahoothack\.cv\/" \/>/);
+  assert.match(html, /<meta property="og:title" content="SPECTRE — win every Kahoot" \/>/);
+  assert.match(html, /<meta property="og:image" content="https:\/\/kahoothack\.cv\/og-card\.png" \/>/);
+  assert.match(html, /<meta property="og:image:width" content="1600" \/>/);
+  assert.match(html, /<meta property="og:image:height" content="900" \/>/);
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image" \/>/);
+  assert.match(html, /<meta name="twitter:image" content="https:\/\/kahoothack\.cv\/og-card\.png" \/>/);
+  assert.match(html, /class="land-share[^"]*"[^>]*href="https:\/\/twitter\.com\/intent\/tweet\?/);
+  const png = readFileSync(path.join(ROOT, "dashboard", "og-card.png"));
+  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "og-card.png is a PNG");
+  assert.ok(png.length > 20_000, "og-card.png carries the rendered ad card");
+  assert.match(css, /\.land-foot \.land-share/);
+});

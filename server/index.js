@@ -32,7 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DASHBOARD = path.join(ROOT, "dashboard");
 const DATA = resolveDataDir(ROOT);
-const VERSION = "1.2.1";
+const VERSION = "1.2.2";
 
 const argv = process.argv.slice(2);
 const demoMode = argv.includes("--demo");

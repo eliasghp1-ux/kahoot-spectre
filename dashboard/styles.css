@@ -258,6 +258,8 @@ body.auth-locked :focus-visible { outline-color: #111111; }
 .land-foot .muted { color: #a3a3a3; }
 .land-foot .land-brand { color: #fafafa; }
 .land-foot .land-brand::before { background: #fafafa; }
+.land-foot .land-share { color: #a3a3a3; text-decoration: underline; text-underline-offset: 3px; font-family: var(--type); font-size: 12px; }
+.land-foot .land-share:hover { color: #fafafa; }
 
 /* ── access panel (embedded in the landing hero) ──────────────────── */
 
